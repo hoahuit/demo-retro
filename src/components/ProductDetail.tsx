@@ -1,0 +1,962 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { Clock, Star, Compass, ChevronDown, CheckCircle, MapPin, ArrowRight, Navigation, ShieldCheck, Tag, Info, UserCheck, Heart, Sparkles } from 'lucide-react';
+import { TOURS_DATA, syncToursDataFromApi, TourPackage } from '../data/toursData';
+import { MOCK_TOURS } from '../data/mockData';
+import { fetchToursApi, getImageUrl } from '../services/apiService';
+import { buildPricingInputFromTour, calculateAllPrices } from '../lib/pricingCalculator';
+import ScrollExpandMedia from './ui/scroll-expansion-hero';
+import ElegantCarousel, { SlideData } from './ui/elegant-carousel';
+import Testimonials from './Testimonials';
+import PartnerLogos from './PartnerLogos';
+import SectionLandingPage from './SectionLandingPage';
+
+export interface ProductDetailProps {
+  productSlug?: string;
+  customTourData?: TourPackage;
+  hideTestimonials?: boolean;
+  onBackHome?: () => void;
+  onOpenBooking?: (tourData?: any) => void;
+}
+
+const parseArrayField = (val: any): string[] => {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.map(s => String(s || '').trim()).filter(Boolean);
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed.map(s => String(s || '').trim()).filter(Boolean);
+    } catch (parseErr) {
+      // String is comma-delimited rather than JSON
+    }
+    return val.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  return [];
+};
+
+const getMapEmbedUrl = (destinationMap?: string, city?: string, country?: string): string => {
+  if (destinationMap && destinationMap.trim().length > 0) {
+    const trimmed = destinationMap.trim();
+    // If user pasted an iframe tag
+    if (trimmed.includes('<iframe') && trimmed.includes('src=')) {
+      const match = trimmed.match(/src=["']([^"']+)["']/);
+      if (match && match[1]) {
+        return match[1];
+      }
+    }
+    // If it's already an embed URL or Google Maps URL
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      if (trimmed.includes('output=embed') || trimmed.includes('/embed')) {
+        return trimmed;
+      }
+      if (trimmed.includes('google.com/maps')) {
+        return trimmed.includes('?') ? `${trimmed}&output=embed` : `${trimmed}?output=embed`;
+      }
+      return trimmed;
+    }
+    // If it's a location text / address
+    return `https://maps.google.com/maps?q=${encodeURIComponent(trimmed)}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
+  }
+
+  // Fallback to city and country
+  const locationQuery = [city, country || 'Việt Nam'].filter(Boolean).join(', ');
+  return `https://maps.google.com/maps?q=${encodeURIComponent(locationQuery || 'Việt Nam')}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
+};
+
+export default function ProductDetail({ productSlug = 'retreat-chua-lanh', customTourData, hideTestimonials = false, onBackHome, onOpenBooking }: ProductDetailProps) {
+  const [tours, setTours] = useState<TourPackage[]>(() => (TOURS_DATA.length > 0 ? TOURS_DATA : MOCK_TOURS));
+  const [isLoading, setIsLoading] = useState<boolean>(!customTourData);
+
+  useEffect(() => {
+    let isMounted = true;
+    fetchToursApi()
+      .then((data) => {
+        if (isMounted && Array.isArray(data) && data.length > 0) {
+          syncToursDataFromApi(data);
+          setTours([...data]);
+        }
+      })
+      .catch((err) => {
+        console.error('Error loading tours:', err);
+      })
+      .finally(() => {
+        if (isMounted) setIsLoading(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const normalizeSlug = (slug: string) => {
+    return slug
+      .trim()
+      .toLowerCase()
+      .split(/[?#]/)[0]
+      .replace(/^\/+|\/+$/g, '');
+  };
+
+  const normalizedSlug = normalizeSlug(productSlug);
+
+  const tourFound =
+    tours.find(t => t.slug === normalizedSlug || t.id === normalizedSlug) ||
+    tours.find(t => (t.slug && normalizedSlug && (t.slug.includes(normalizedSlug) || normalizedSlug.includes(t.slug))));
+
+  const product = customTourData || tourFound || null;
+
+  // If data is still loading from API and we don't have customTourData or cached tour, show loading spinner
+  if (isLoading && !product) {
+    return (
+      <div style={{
+        minHeight: '80vh',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#fff5e3',
+        padding: '60px 20px',
+        gap: '18px'
+      }}>
+        <div style={{
+          width: '52px',
+          height: '52px',
+          borderRadius: '50%',
+          border: '4px solid rgba(34, 74, 73, 0.12)',
+          borderTopColor: '#224a49',
+          animation: 'spin 0.8s linear infinite'
+        }} />
+        <div style={{ textAlign: 'center' }}>
+          <h3 style={{ fontFamily: "'Playfair Display', Georgia, serif", fontSize: '20px', color: '#224a49', margin: '0 0 6px 0', fontWeight: 600 }}>
+            Đang tải dữ liệu tour...
+          </h3>
+          <p style={{ fontSize: '13px', color: '#425c5a', margin: 0 }}>
+            4U Retreat • Vui lòng đợi trong giây lát
+          </p>
+        </div>
+        <style>{`
+          @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+          }
+        `}</style>
+      </div>
+    );
+  }
+
+  if (!product) {
+    return (
+      <div style={{ minHeight: '80vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff5e3', padding: '60px 20px', textAlign: 'center' }}>
+        <div style={{ maxWidth: 480, backgroundColor: '#ffffff', borderRadius: '24px', padding: '36px 28px', boxShadow: '0 8px 30px rgba(34, 74, 73, 0.08)', border: '1px solid rgba(34, 74, 73, 0.08)' }}>
+          <h2 style={{ fontFamily: "'Playfair Display', Georgia, serif", fontSize: '22px', color: '#224a49', marginBottom: 12 }}>
+            Tour Chưa Sẵn Sàng Hoặc Không Tồn Tại
+          </h2>
+          <p style={{ fontSize: '13px', color: '#425c5a', lineHeight: 1.6, marginBottom: 24 }}>
+            Không tìm thấy thông tin tour với định danh: <strong style={{ color: '#224a49' }}>{normalizedSlug}</strong>
+          </p>
+          {onBackHome && (
+            <button
+              onClick={onBackHome}
+              style={{
+                backgroundColor: '#224a49',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '10px',
+                padding: '10px 24px',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                transition: 'all 0.2s ease'
+              }}
+            >
+              Về Trang Chủ
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ProductDetailView
+      product={product}
+      productSlug={productSlug}
+      normalizedSlug={normalizedSlug}
+      hideTestimonials={hideTestimonials}
+      onBackHome={onBackHome}
+      onOpenBooking={onOpenBooking}
+    />
+  );
+}
+
+interface ProductDetailViewProps {
+  product: TourPackage;
+  productSlug: string;
+  normalizedSlug: string;
+  hideTestimonials?: boolean;
+  onBackHome?: () => void;
+  onOpenBooking?: (tourData?: any) => void;
+}
+
+const CLASSIC_CAR_GROUPS = [
+  {
+    category: 'Standard',
+    cars: [
+      {
+        id: 'mercury-cougar',
+        name: 'Mercury Cougar 1967 - 1970, USA',
+        image: '/images/retro/retro_exp_lincoln.jpg'
+      },
+      {
+        id: 'peugeot-203',
+        name: 'Peugeot 203 1948 - 1960, France',
+        image: '/images/retro/tile_private_tours.png'
+      },
+      {
+        id: 'toyota-land-cruiser',
+        name: 'Toyota Land Cruiser BJ40 1974 - 1984, Japan',
+        image: '/images/retro/retro_cuchi.jpg'
+      },
+      {
+        id: 'volkswagen-beetle',
+        name: 'Volkswagen, The Beetle Germany before 1975',
+        image: '/images/retro/retro_exp_saigon_night.jpg'
+      }
+    ]
+  },
+  {
+    category: 'Luxury',
+    cars: [
+      {
+        id: 'citroen-ds-19',
+        name: 'Citroen DS 19 before 1975, France',
+        image: '/images/retro/retro_hero_saigon.jpg'
+      },
+      {
+        id: 'citroen-traction-avant',
+        name: 'Citroen Traction Avant 1948, France',
+        image: '/images/retro/retro_chinatown.jpg'
+      },
+      {
+        id: 'ford-mustang-1968',
+        name: 'Ford Mustang 1968, USA',
+        image: '/images/retro/retro_exp_celebrity.jpg'
+      },
+      {
+        id: 'ford-taunus-p2',
+        name: 'Ford Taunus P2 1958, Germany',
+        image: '/images/retro/retro_airport_arrival.jpg'
+      },
+      {
+        id: 'mercedes-benz-190-ponton',
+        name: 'Mercedez-Benz 190 Ponton, Germany',
+        image: '/Banner%20for%20Saigon%20by%20Nights_261115%20(Justin).jpg'
+      }
+    ]
+  }
+];
+
+function ProductDetailView({
+  product,
+  productSlug,
+  normalizedSlug,
+  hideTestimonials,
+  onBackHome,
+  onOpenBooking
+}: ProductDetailViewProps) {
+  const [activeTab, setActiveTab] = useState<string>('Highlight');
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [guests, setGuests] = useState<string>('1 Khách');
+  const [selectedCarId, setSelectedCarId] = useState<string>(CLASSIC_CAR_GROUPS[0].cars[0].id);
+
+  const parsedInclusions = parseArrayField(product.included).filter(s => !s.includes('Ngăn cách dấu phẩy'));
+  const primaryCategory = (product.categories && product.categories[0]) || product.category || 'Retreat';
+
+  const pageData = {
+    slug: product.slug,
+    badge1: primaryCategory,
+    badge2: product.isExclusive ? 'Độc quyền' : (product.isHot ? 'HOT SELECTION' : '5 STAR'),
+    title: product.title,
+    subtitle: product.subtitle,
+    location: product.city,
+    heroImage: getImageUrl(product.heroImage),
+    duration: product.duration,
+    departureDates: product.departureDates || [],
+    rating: `${product.rating} / 5.0 (${product.reviewsCount} Đánh giá)`,
+    ratingValue: product.rating,
+    type: primaryCategory,
+    priceText: `${product.price.toLocaleString('vi-VN')} VNĐ`,
+    originalPriceText: product.originalPrice && product.originalPrice > product.price ? `${product.originalPrice.toLocaleString('vi-VN')} VNĐ` : undefined,
+    priceAdult: product.price,
+    childPriceText: product.childPrice && product.childPrice > 0
+      ? `${product.childPrice.toLocaleString('vi-VN')} VNĐ`
+      : `${Math.round(product.price * 0.5).toLocaleString('vi-VN')} VNĐ`,
+    infantPriceText: product.infantPrice && product.infantPrice > 0
+      ? `${product.infantPrice.toLocaleString('vi-VN')} VNĐ`
+      : `${Math.round(product.price * 0.2).toLocaleString('vi-VN')} VNĐ`,
+    vatPercent: product.vatPercent ?? 8,
+    adultNote: product.adultNote || 'Bao gồm xe VIP Limousine, Resort cao cấp, 100% bữa ăn & liệu trình thiền định',
+    childNote: product.childNote || 'Hưởng giường riêng & suất ăn trọn gói dành cho trẻ em',
+    infantNote: product.infantNote || 'Ngồi cùng bố mẹ, miễn phí vé tham quan & phụ thu lưu trú',
+    bookingPolicyNotes: product.bookingPolicyNotes || (product.notes && product.notes.length > 0 ? product.notes.join('. ') : 'Đổi ngày khởi hành miễn phí 01 lần trước 07 ngày. Đã bao gồm bảo hiểm du lịch trọn gói mức bồi thường tối đa 100.000.000 VNĐ/vụ.'),
+    experienceTitle: product.subtitle || `Trải nghiệm ${primaryCategory} tại ${product.city}`,
+    experiencePara1: product.highlights && product.highlights.length > 0 ? product.highlights.join('. ') : product.subtitle,
+    experiencePara2: product.blogStorySnippet || product.subtitle || `Hành trình ${product.title} tại ${product.city} với trải nghiệm trọn gói đặc sắc.`,
+    highlights: product.highlights,
+    galleryImages: product.gallery.length > 0 ? product.gallery.map(img => getImageUrl(img)) : [getImageUrl(product.heroImage)],
+    itinerary: (Array.isArray(product.itinerary) ? product.itinerary : []).map((item: any) => ({
+      day: `NGÀY ${item.day ?? item.dayNumber ?? 1}`,
+      title: item.title,
+      image: getImageUrl(item.image),
+      description: item.description,
+      activities: parseArrayField(item.activities),
+      transportAndCulinary: parseArrayField(item.transportAndCulinary || item.transport),
+      attractions: parseArrayField(item.attractions)
+    })),
+    inclusions: parsedInclusions.length > 0
+      ? parsedInclusions
+      : [
+        `Lưu trú cao cấp tại ${product.city || 'Resort 5 sao'}`,
+        'Toàn bộ các bữa ăn thực dưỡng & xe đưa đón cao cấp',
+        'Hướng dẫn viên & Chuyên gia tư vấn 1:1'
+      ],
+    mapLocation: product.destinationMap || product.city,
+    mapCoords: product.destinationMap || product.city,
+    mapEmbedUrl: getMapEmbedUrl(product.destinationMap, product.city, product.country),
+    destinationMap: product.destinationMap,
+    reviewScore: `${product.rating} / 5.0`,
+    reviewCount: product.reviewsCount,
+    reviewQuote: product.reviews?.[0]?.comment || product.blogStorySnippet || 'Hành trình đánh thức cảm giác an yên giữa thiên nhiên hoang sơ.'
+  };
+
+  const tabs = [
+    { id: 'Highlight', label: 'Exclusive Experiences' },
+    { id: 'PriceDescription', label: 'Special Offer' },
+    { id: 'Itinerary', label: 'Classic Car Kollection' },
+    { id: 'MapsArea', label: 'Memories in Motion' },
+  ];
+
+  const accentColors = ['#224a49', '#b95c3e', '#5b0e5d', '#224a49', '#b95c3e', '#5b0e5d', '#224a49'];
+
+  const experienceSlides: SlideData[] = useMemo(() => {
+    if (Array.isArray(pageData.highlights) && pageData.highlights.length > 0) {
+      return pageData.highlights.map((hl, idx) => {
+        const image = (pageData.galleryImages && pageData.galleryImages.length > 0)
+          ? pageData.galleryImages[idx % pageData.galleryImages.length]
+          : (pageData.heroImage || '/images/retro/retro_hero_saigon.jpg');
+        return {
+          title: hl,
+          subtitle: pageData.location || 'Exclusive Experiences',
+          description: hl,
+          accent: accentColors[idx % accentColors.length],
+          imageUrl: image || '/images/retro/retro_hero_saigon.jpg',
+        };
+      });
+    }
+    return [
+      {
+        title: pageData.title,
+        subtitle: pageData.location || pageData.subtitle,
+        description: pageData.experiencePara1 || pageData.subtitle,
+        accent: '#224a49',
+        imageUrl: pageData.galleryImages?.[0] || pageData.heroImage || '/images/retro/retro_hero_saigon.jpg',
+      }
+    ];
+  }, [pageData]);
+
+  const handleTabClick = (tabId: string) => {
+    setActiveTab(tabId);
+  };
+
+  // Video or image media sources for hero scroll expansion animation
+  const defaultVideos = [
+    'https://assets.mixkit.co/videos/preview/mixkit-forest-stream-in-the-sunlight-529-large.mp4',
+    'https://assets.mixkit.co/videos/preview/mixkit-bamboo-forest-in-japan-41544-large.mp4',
+    'https://assets.mixkit.co/videos/preview/mixkit-aerial-shot-of-ocean-waves-clearing-41537-large.mp4',
+    'https://assets.mixkit.co/videos/preview/mixkit-fog-over-the-mountains-in-a-valley-41541-large.mp4',
+    'https://assets.mixkit.co/videos/preview/mixkit-sun-shining-through-the-trees-in-a-forest-41484-large.mp4',
+    'https://assets.mixkit.co/videos/preview/mixkit-waterfalls-in-forest-2213-large.mp4',
+    'https://assets.mixkit.co/videos/preview/mixkit-view-of-the-sea-from-the-beach-41434-large.mp4'
+  ];
+  const videoFallback = defaultVideos[Math.abs(productSlug.length) % defaultVideos.length];
+  const mediaSrc = videoFallback;
+  const bgImageSrc = pageData.heroImage;
+
+  const isZannierOrYogaTour =
+    normalizedSlug.includes('zannier') ||
+    normalizedSlug.includes('bai-san-ho') ||
+    normalizedSlug.includes('yoga') ||
+    product.slug === 'zannier-bai-san-ho-phu-yen-retreat' ||
+    (Array.isArray(product.categories) && product.categories.includes('doc-quyen'));
+
+  return (
+    <div style={{ background: '#fff5e3', color: '#191c1c', minHeight: '100vh', fontFamily: '"Source Sans 3", "Source Sans Pro", -apple-system, sans-serif' }}>
+
+      {/* ── 1. HERO SECTION WITH SCROLL EXPANSION ANIMATION ── */}
+      <ScrollExpandMedia
+        mediaType="video"
+        mediaSrc={mediaSrc}
+        posterSrc={pageData.heroImage}
+        bgImageSrc={bgImageSrc}
+        title={pageData.title}
+        date={pageData.duration}
+        scrollToExpand="Cuộn xuống để mở rộng & khám phá"
+        textBlend={false}
+      >
+        {/* ── SECTION LANDING PAGE SHOWCASE (100% FULL SCREEN EDGE-TO-EDGE) ── */}
+        <div style={{ width: '100%', maxWidth: '100%', margin: '0 0 40px 0', padding: 0 }}>
+          <SectionLandingPage
+            onOpenBooking={() => onOpenBooking ? onOpenBooking(product) : undefined}
+            retreatTitle={product.title}
+            templateId={(product as any).landingSectionTemplateId || product.yoga3dTemplateId}
+          />
+        </div>
+
+        {/* Subtitle inside Hero container */}
+        <div style={{ maxWidth: '1280px', margin: '0 auto', width: '100%', padding: '0 20px 8px', textAlign: 'center' }}>
+          <p style={{ fontSize: 'clamp(1rem, 2.5vw, 1.25rem)', color: '#224a49', fontWeight: '700', maxWidth: '760px', margin: '0 auto 16px', lineHeight: '1.55' }}>
+            {pageData.subtitle}
+          </p>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '18px', fontSize: '0.9rem', color: '#425c5a', flexWrap: 'wrap', fontWeight: '600' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <MapPin size={16} style={{ color: '#224a49' }} /> {pageData.location}
+            </span>
+            <span>•</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <Clock size={16} style={{ color: '#224a49' }} /> {pageData.duration}
+            </span>
+            <span>•</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <Star size={16} style={{ color: '#e5a100', fill: '#e5a100' }} /> <strong style={{ color: '#224a49' }}>{pageData.ratingValue}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* ── 2. STICKY SUB-NAVIGATION BAR ── */}
+        <div className="pd-sticky-subnav">
+          <div className="pd-subnav-container">
+            <div className="pd-subnav-tabs">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => handleTabClick(tab.id)}
+                  className={`pd-subnav-tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+                  style={{
+                    border: 'none',
+                    background: 'none',
+                    fontFamily: "'Source Sans 3', 'Source Sans Pro', sans-serif",
+                    fontSize: '20px',
+                    fontWeight: 600,
+                    color: activeTab === tab.id ? '#b95c3e' : '#224a49',
+                    borderBottom: activeTab === tab.id ? '3px solid #b95c3e' : '3px solid transparent',
+                    cursor: 'pointer',
+                    letterSpacing: '0.01em',
+                    padding: '0 8px',
+                    height: '100%',
+                    whiteSpace: 'nowrap',
+                    transition: 'all 0.2s ease',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="pd-subnav-cta">
+              <div className="pd-subnav-price-box" style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: '0.75rem', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Giá trọn gói từ</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', justifyContent: 'flex-end' }}>
+                  <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#224a49' }}>{pageData.priceText}</div>
+                  {pageData.originalPriceText && (
+                    <div style={{ fontSize: '0.85rem', color: '#94a3b8', textDecoration: 'line-through' }}>{pageData.originalPriceText}</div>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.68rem', color: '#64748b' }}>Giá chưa bao gồm Thuế</div>
+              </div>
+              <button
+                className="pd-subnav-cta-btn"
+                onClick={() => onOpenBooking && onOpenBooking(product)}
+                style={{
+                  background: 'linear-gradient(135deg, #d96b38 0%, #b95c3e 100%)',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '10px 20px',
+                  borderRadius: '30px',
+                  fontWeight: '700',
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 14px rgba(185, 92, 62, 0.3)',
+                  transition: 'all 0.2s ease',
+                }}
+              >
+                Đặt Ngay
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* ── 3. MAIN CONTENT BODY (FULL SCREEN FOR ALL TABS) ── */}
+        <section className="pd-main-section">
+          <div className={activeTab === 'PriceDescription' ? 'pd-price-grid-layout' : 'pd-tab-fullwidth-layout'}>
+
+            {/* TAB CONTENT PANEL */}
+            <div style={{ width: '100%' }}>
+              {/* TAB 1: TRẢI NGHIỆM ĐỘC BẢN (ELEGANT CAROUSEL & EDITORIAL TEXT WITHOUT BOXED CARD BACKGROUND) */}
+              {activeTab === 'Highlight' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '40px', width: '100%' }}>
+                  {/* Elegant Carousel component (Transparent Background) */}
+                  <ElegantCarousel slides={experienceSlides} />
+
+                  {/* Editorial Text Section (No white card background, pure typography & clean accents) */}
+                  <div className="pd-editorial-wrapper">
+                    {/* 4 Core Pillars Highlights */}
+                    <div className="pd-highlights-grid">
+                      <div className="pd-highlight-item">
+                        <div style={{ width: '40px', height: '40px', borderRadius: '12px', background: 'rgba(34, 74, 73, 0.08)', color: '#224a49', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
+                          <Heart size={20} />
+                        </div>
+                        <h4 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#191c1c', margin: '0 0 6px' }}>Phục hồi thân tâm</h4>
+                        <p style={{ fontSize: '0.88rem', color: '#5b6561', margin: 0, lineHeight: 1.6 }}>Liệu trình thiền định & yoga chữa lành chuyên sâu.</p>
+                      </div>
+
+                      <div className="pd-highlight-item">
+                        <div style={{ width: '40px', height: '40px', borderRadius: '12px', background: 'rgba(176, 138, 70, 0.1)', color: '#B08A46', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
+                          <ShieldCheck size={20} />
+                        </div>
+                        <h4 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#191c1c', margin: '0 0 6px' }}>Không gian biệt lập</h4>
+                        <p style={{ fontSize: '0.88rem', color: '#5b6561', margin: 0, lineHeight: 1.6 }}>Khu nghỉ dưỡng khép kín giữa thiên nhiên nguyên sơ.</p>
+                      </div>
+
+                      <div className="pd-highlight-item">
+                        <div style={{ width: '40px', height: '40px', borderRadius: '12px', background: 'rgba(46, 134, 171, 0.1)', color: '#2E86AB', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
+                          <UserCheck size={20} />
+                        </div>
+                        <h4 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#191c1c', margin: '0 0 6px' }}>Hướng dẫn viên 1:1</h4>
+                        <p style={{ fontSize: '0.88rem', color: '#5b6561', margin: 0, lineHeight: 1.6 }}>Đội ngũ chuyên gia am hiểu bản địa đồng hành.</p>
+                      </div>
+
+                      <div className="pd-highlight-item">
+                        <div style={{ width: '40px', height: '40px', borderRadius: '12px', background: 'rgba(34, 74, 73, 0.08)', color: '#224a49', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
+                          <Tag size={20} />
+                        </div>
+                        <h4 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#191c1c', margin: '0 0 6px' }}>Thực dưỡng bản địa</h4>
+                        <p style={{ fontSize: '0.88rem', color: '#5b6561', margin: 0, lineHeight: 1.6 }}>Ẩm thực Farm-to-Table tươi ngon ngập năng lượng.</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+
+              {/* TAB 2: CLASSIC CAR KOLLECTION (LEFT CAR LIST + RIGHT PURE IMAGE STAGE) */}
+              {activeTab === 'Itinerary' && (() => {
+                const allCars = CLASSIC_CAR_GROUPS.flatMap((g) => g.cars);
+                const activeCar = allCars.find((c) => c.id === selectedCarId) || allCars[0];
+
+                return (
+                  <div className="pd-tab-fullwidth-layout">
+                    <div className="pd-kollection-layout">
+                      {/* Left Sidebar: Classic Car Categories & Buttons */}
+                      <div className="pd-kollection-nav">
+                        {CLASSIC_CAR_GROUPS.map((group) => (
+                          <div key={group.category} className="pd-kollection-group">
+                            <h3 className="pd-kollection-group-title">
+                              {group.category}
+                            </h3>
+                            <div className="pd-kollection-btn-list">
+                              {group.cars.map((car) => {
+                                const isActive = activeCar.id === car.id;
+                                return (
+                                  <button
+                                    key={car.id}
+                                    type="button"
+                                    onClick={() => setSelectedCarId(car.id)}
+                                    className={`pd-kollection-car-btn ${isActive ? 'active' : ''}`}
+                                  >
+                                    {car.name}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Right Stage: Pure Image Display */}
+                      <div className="pd-kollection-stage">
+                        <img
+                          key={activeCar.id}
+                          src={activeCar.image}
+                          alt={activeCar.name}
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src = '/images/retro/retro_hero_saigon.jpg';
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* TAB 3: CHI TIẾT BẢNG GIÁ & QUYỀN LỢI */}
+              {activeTab === 'PriceDescription' && (
+                <div className="pd-price-table-wrapper">
+                  <h3 style={{ fontSize: '1.6rem', fontWeight: '800', color: '#191c1c', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <Tag size={24} style={{ color: '#224a49' }} />
+                    Chi tiết bảng giá & quyền lợi chuyến đi
+                  </h3>
+
+                  {/* Enhanced Price Table */}
+                  <div className="pd-price-table-container">
+                    <table className="pd-price-table">
+                      <thead>
+                        <tr>
+                          <th>Hạng khách</th>
+                          <th>Đơn giá chuẩn</th>
+                          <th>Ghi chú dịch vụ & quyền lợi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr className="pd-price-row">
+                          <td className="pd-price-td-tier">Người lớn (Từ 12 tuổi)</td>
+                          <td className="pd-price-td-price">
+                            <div className="pd-price-main-val">{pageData.priceText}</div>
+                            {pageData.originalPriceText && (
+                              <div className="pd-price-orig-val">
+                                {pageData.originalPriceText}
+                              </div>
+                            )}
+                            <div className="pd-price-tax-note">Chưa gồm thuế</div>
+                          </td>
+                          <td className="pd-price-td-notes">
+                            <span className="pd-price-note-label">Quyền lợi: </span>
+                            {pageData.adultNote}
+                          </td>
+                        </tr>
+                        <tr className="pd-price-row">
+                          <td className="pd-price-td-tier">Trẻ em (5 - 11 tuổi)</td>
+                          <td className="pd-price-td-price">
+                            <div className="pd-price-main-val">{pageData.childPriceText}</div>
+                          </td>
+                          <td className="pd-price-td-notes">
+                            <span className="pd-price-note-label">Quyền lợi: </span>
+                            {pageData.childNote}
+                          </td>
+                        </tr>
+                        <tr className="pd-price-row">
+                          <td className="pd-price-td-tier">Em bé (&lt; 5 tuổi)</td>
+                          <td className="pd-price-td-price">
+                            <div className="pd-price-main-val pd-price-infant-val">{pageData.infantPriceText}</div>
+                          </td>
+                          <td className="pd-price-td-notes">
+                            <span className="pd-price-note-label">Quyền lợi: </span>
+                            {pageData.infantNote}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <h4 style={{ fontSize: '1.2rem', fontWeight: '800', color: '#191c1c', marginBottom: '20px' }}>
+                    Dịch vụ bao gồm nổi bật
+                  </h4>
+                  <div className="pd-inclusions-grid" style={{ marginBottom: '32px' }}>
+                    {pageData.inclusions?.map((inc: string, idx: number) => (
+                      <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', fontSize: '0.98rem', color: '#224a49', background: '#fff5e3', padding: '12px 16px', borderRadius: '14px', border: '1px solid rgba(34, 74, 73, 0.18)' }}>
+                        <CheckCircle size={20} style={{ color: '#224a49', flexShrink: 0, marginTop: '2px' }} />
+                        <span style={{ fontWeight: '700' }}>{inc}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div style={{ background: 'rgba(34, 74, 73, 0.05)', border: '1px dashed #224a49', borderRadius: '16px', padding: '20px 24px', fontSize: '0.95rem', color: '#224a49', lineHeight: '1.6' }}>
+                    <strong>Chính sách bảo lưu & Đổi ngày đặc quyền:</strong> {pageData.bookingPolicyNotes}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: BẢN ĐỒ & VỊ TRÍ KHU VỰC NGHỈ DƯỠNG */}
+              {activeTab === 'MapsArea' && (
+                <div style={{ width: '100%', maxWidth: '100%', margin: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
+                    <div>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#fff5e3', color: '#224a49', padding: '4px 14px', borderRadius: '20px', fontSize: '0.78rem', fontWeight: 800, marginBottom: '12px' }}>
+                        <Compass size={14} /> Tọa độ nghỉ dưỡng
+                      </div>
+                      <h3 style={{ fontSize: '1.8rem', fontWeight: '800', color: '#224a49', margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <MapPin size={28} style={{ color: '#224a49' }} />
+                        Vị Trí & Bản Đồ Tọa Độ {pageData.location}
+                      </h3>
+                      <p style={{ fontSize: '1rem', color: '#425c5a', margin: 0, lineHeight: '1.6', fontWeight: 500 }}>
+                        {pageData.title} — {pageData.location} ({product.country || 'Việt Nam'}). Di chuyển thuận tiện với xe đưa đón VIP riêng biệt.
+                      </p>
+                    </div>
+
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(pageData.destinationMap && !pageData.destinationMap.startsWith('http') ? pageData.destinationMap : `${pageData.location}, ${product.country || 'Việt Nam'}`)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        backgroundColor: '#224a49',
+                        color: '#ffffff',
+                        padding: '12px 22px',
+                        borderRadius: '30px',
+                        fontSize: '0.88rem',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                        boxShadow: '0 4px 14px rgba(16, 32, 27, 0.25)',
+                        transition: 'all 0.2s ease'
+                      }}
+                    >
+                      <Navigation size={16} color="#b95c3e" />
+                      <span>Mở Chỉ Đường Google Maps</span>
+                    </a>
+                  </div>
+
+                  {/* Interactive Google Maps Iframe */}
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: '100%',
+                      height: '520px',
+                      borderRadius: '24px',
+                      overflow: 'hidden',
+                      border: '1px solid rgba(34, 74, 73, 0.18)',
+                      boxShadow: '0 10px 30px rgba(0, 0, 0, 0.04)',
+                      backgroundColor: '#fff5e3'
+                    }}
+                  >
+                    <iframe
+                      title={`Bản đồ ${pageData.location}`}
+                      src={pageData.mapEmbedUrl}
+                      width="100%"
+                      height="100%"
+                      style={{ border: 0, display: 'block' }}
+                      allowFullScreen
+                      loading="lazy"
+                      referrerPolicy="no-referrer-when-downgrade"
+                    />
+                  </div>
+
+                  {/* Location Quick Facts Info Box */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginTop: '24px' }}>
+                    <div style={{ background: '#fff5e3', padding: '18px 22px', borderRadius: '20px', border: '1px solid rgba(34, 74, 73, 0.18)' }}>
+                      <div style={{ fontSize: '0.78rem', color: '#425c5a', fontWeight: 800, textTransform: 'uppercase', marginBottom: '4px' }}>Điểm đến</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#224a49' }}>{pageData.location}</div>
+                    </div>
+                    <div style={{ background: '#fff5e3', padding: '18px 22px', borderRadius: '20px', border: '1px solid rgba(34, 74, 73, 0.18)' }}>
+                      <div style={{ fontSize: '0.78rem', color: '#425c5a', fontWeight: 800, textTransform: 'uppercase', marginBottom: '4px' }}>Phương tiện vận chuyển</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#224a49' }}>{product.transportation || 'Xe VIP Limousine 4U'}</div>
+                    </div>
+                    <div style={{ background: '#fff5e3', padding: '18px 22px', borderRadius: '20px', border: '1px solid rgba(34, 74, 73, 0.18)' }}>
+                      <div style={{ fontSize: '0.78rem', color: '#425c5a', fontWeight: 800, textTransform: 'uppercase', marginBottom: '4px' }}>Khách sạn / Resort</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#224a49' }}>{product.hotel || 'Resort 5 Sao Cao Cấp'}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* RIGHT SIDEBAR: ONLY SHOWS ON PRICE DESCRIPTION TAB */}
+            {activeTab === 'PriceDescription' && (
+              <div>
+                <div className="pd-sidebar-card">
+                  <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#5b6561', letterSpacing: '0.02em', marginBottom: '6px' }}>
+                    Giá chuyến đi
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '2rem', fontWeight: '800', color: '#224a49' }}>{pageData.priceText}</span>
+                    {pageData.originalPriceText && (
+                      <span style={{ fontSize: '1.1rem', color: '#94a3b8', textDecoration: 'line-through' }}>{pageData.originalPriceText}</span>
+                    )}
+                    <span style={{ fontSize: '0.9rem', color: '#5b6561' }}>/ khách</span>
+                  </div>
+                  <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '4px', fontWeight: 500 }}>
+                    💡 Giá chưa bao gồm Thuế (VAT {pageData.vatPercent}%)
+                  </div>
+
+                  {/* Booking Form Selectors */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '24px' }}>
+                    <div>
+                      <label style={{ fontSize: '0.8rem', fontWeight: '700', color: '#191c1c', display: 'block', marginBottom: '6px' }}>
+                        Chọn Ngày Khởi Hành Dự Kiến
+                      </label>
+                      <input
+                        type="date"
+                        value={selectedDate}
+                        onChange={(e) => setSelectedDate(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '12px 14px',
+                          borderRadius: '12px',
+                          border: '1px solid #c1c8c5',
+                          fontSize: '0.9rem',
+                          color: '#191c1c',
+                          outline: 'none',
+                          boxSizing: 'border-box'
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.8rem', fontWeight: '700', color: '#191c1c', display: 'block', marginBottom: '6px' }}>
+                        Số Lượng Tham Gia
+                      </label>
+                      <select
+                        value={guests}
+                        onChange={(e) => setGuests(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '12px 14px',
+                          borderRadius: '12px',
+                          border: '1px solid #c1c8c5',
+                          fontSize: '0.9rem',
+                          color: '#191c1c',
+                          outline: 'none',
+                          boxSizing: 'border-box',
+                          background: '#ffffff'
+                        }}
+                      >
+                        <option value="1 Khách">1 Khách (Tự Túc)</option>
+                        <option value="2 Khách">2 Khách (Cặp Đôi)</option>
+                        <option value="3-5 Khách">3 - 5 Khách (Gia Đình)</option>
+                        <option value="Nhóm >5 Khách">Nhóm &gt; 5 Khách</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Submit Booking Button — Opens BookingModal (Xác Nhận Đơn Hàng) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenBooking) {
+                        onOpenBooking({
+                          ...product,
+                          selectedDate: selectedDate || (pageData.departureDates && pageData.departureDates[0]),
+                          guests: guests
+                        });
+                      }
+                    }}
+                    style={{
+                      width: '100%',
+                      background: 'linear-gradient(135deg, #d96b38 0%, #b95c3e 100%)',
+                      color: '#ffffff',
+                      border: 'none',
+                      padding: '16px',
+                      borderRadius: '30px',
+                      fontWeight: '800',
+                      fontSize: '1rem',
+                      cursor: 'pointer',
+                      boxShadow: '0 6px 20px rgba(185, 92, 62, 0.35)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      transition: 'all 0.25s ease',
+                    }}
+                    onMouseEnter={e => {
+                      e.currentTarget.style.background = 'linear-gradient(135deg, #ea7538 0%, #c85a2b 100%)';
+                      e.currentTarget.style.transform = 'scale(1.02)';
+                    }}
+                    onMouseLeave={e => {
+                      e.currentTarget.style.background = 'linear-gradient(135deg, #d96b38 0%, #b95c3e 100%)';
+                      e.currentTarget.style.transform = 'none';
+                    }}
+                  >
+                    <span>Đặt Ngay</span>
+                    <ArrowRight size={18} />
+                  </button>
+
+                  {/* Why choose us */}
+                  <div style={{ borderTop: '1px solid #e1e3e2', paddingTop: '24px', marginTop: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    <p style={{ fontSize: '0.72rem', fontWeight: '700', color: '#414845', letterSpacing: '0.02em', textAlign: 'center', margin: 0 }}>
+                      Vì sao chọn 4U Tours
+                    </p>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#414845', fontSize: '0.9rem', fontWeight: '500' }}>
+                      <CheckCircle size={18} style={{ color: '#224a49', flexShrink: 0 }} />
+                      <span>Hướng dẫn viên & Chuyên gia bản địa am hiểu</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#414845', fontSize: '0.9rem', fontWeight: '500' }}>
+                      <CheckCircle size={18} style={{ color: '#224a49', flexShrink: 0 }} />
+                      <span>Xe di chuyển riêng tư cao cấp suốt tuyến</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#414845', fontSize: '0.9rem', fontWeight: '500' }}>
+                      <CheckCircle size={18} style={{ color: '#224a49', flexShrink: 0 }} />
+                      <span>Quy mô nhóm nhỏ ấm cúng, thiết kế riêng</span>
+                    </div>
+                  </div>
+
+                </div>
+              </div>
+            )}
+
+          </div>
+        </section>
+
+        {/* Khách Hàng Nói Gì Về Trải Nghiệm 4U Retreat */}
+        {!hideTestimonials && <Testimonials />}
+      </ScrollExpandMedia>
+      {/* Mobile Floating Sticky Bar */}
+      <div
+        className="pd-mobile-floating-bar"
+        style={{
+          position: 'fixed',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          zIndex: 9000,
+          background: 'rgba(255, 255, 255, 0.96)',
+          backdropFilter: 'blur(20px)',
+          WebkitBackdropFilter: 'blur(20px)',
+          borderTop: '1px solid rgba(34, 74, 73, 0.15)',
+          padding: '12px 20px',
+          display: 'none',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          boxShadow: '0 -6px 25px rgba(0, 0, 0, 0.08)'
+        }}
+      >
+        <div>
+          <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Giá trọn gói từ</div>
+          <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#224a49' }}>{pageData.priceAdult}</div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenBooking) {
+              onOpenBooking({
+                title: pageData.title,
+                price: pageData.priceAdult,
+                city: pageData.location,
+                duration: pageData.duration,
+                selectedDate: selectedDate || (pageData.departureDates && pageData.departureDates[0]),
+                guests: guests
+              });
+            }
+          }}
+          style={{
+            padding: '12px 26px',
+            borderRadius: '999px',
+            background: 'linear-gradient(135deg, #d96b38 0%, #b95c3e 100%)',
+            color: '#ffffff',
+            fontWeight: 800,
+            fontSize: '0.92rem',
+            border: 'none',
+            cursor: 'pointer',
+            boxShadow: '0 4px 14px rgba(185, 92, 62, 0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px'
+          }}
+        >
+          <span>Đặt Ngay</span>
+          <ArrowRight size={16} />
+        </button>
+      </div>
+
+    </div>
+  );
+}

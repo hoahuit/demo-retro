@@ -1,0 +1,2225 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import ScrollReveal from './ScrollReveal';
+import {
+  fetchProductsApi,
+  createShopOrderApi,
+  fetchMenuCategoriesApi,
+  getImageUrl,
+  KollectionProduct
+} from '../services/apiService';
+import {
+  ShoppingBag,
+  Sparkles,
+  Search,
+  Check,
+  Star,
+  ArrowRight,
+  ShieldCheck,
+  Truck,
+  Gift,
+  Feather,
+  Heart,
+  X,
+  Phone,
+  User,
+  MapPin,
+  MessageSquare,
+  CheckCircle2,
+  RefreshCw,
+  Eye,
+  Plus,
+  Minus,
+  ShoppingCart,
+  QrCode,
+  CreditCard,
+  Copy
+} from 'lucide-react';
+import { useToast } from './ui/Toast';
+
+interface KollectionShopPageProps {
+  currentPath?: string;
+  onNavigate?: (path: string) => void;
+}
+
+export const DEFAULT_NOMAD_PRODUCTS: KollectionProduct[] = [
+
+];
+
+// Helper to format/clean category string (removes outer quotes, escaped quotes)
+export const cleanCategoryName = (cat: string = ''): string => {
+  return cat.replace(/^"+|"+$/g, '').replace(/^\\"+|\\"+$/g, '').replace(/^'+|'+$/g, '').trim();
+};
+
+// Helper normalize function for loose matching
+export const normalizeCategoryStr = (str = '') =>
+  cleanCategoryName(str)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[-_]/g, ' ')
+    .replace(/[^a-z0-9 ]/g, '')
+    .trim();
+
+export default function KollectionShopPage({ currentPath = '/kollection-4u', onNavigate }: KollectionShopPageProps) {
+  const toast = useToast();
+  const [products, setProducts] = useState<KollectionProduct[]>(DEFAULT_NOMAD_PRODUCTS);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [liveMenuCategories, setLiveMenuCategories] = useState<any[]>([]);
+  const [selectedPriceRange, setSelectedPriceRange] = useState<string>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'newest' | 'price-asc' | 'price-desc' | 'featured'>('newest');
+
+  // Cart State
+  const [cartItems, setCartItems] = useState<{ product: KollectionProduct; quantity: number }[]>([]);
+  const [cartOpen, setCartOpen] = useState<boolean>(false);
+
+  // Selected Product for Detail Lightbox Modal
+  const [activeProduct, setActiveProduct] = useState<KollectionProduct | null>(null);
+  const [activeImageIndex, setActiveImageIndex] = useState<number>(0);
+  const [detailQuantity, setDetailQuantity] = useState<number>(1);
+
+  // Checkout Modal State
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState<boolean>(false);
+  const [checkoutStep, setCheckoutStep] = useState<'FORM' | 'UPSELL' | 'SUCCESS'>('FORM');
+  const [orderSubmitting, setOrderSubmitting] = useState<boolean>(false);
+  const [hasTransferred, setHasTransferred] = useState<boolean>(false);
+  const [upsellSelectedMap, setUpsellSelectedMap] = useState<Record<string, number>>({});
+  const [lastOrderCode, setLastOrderCode] = useState<string>('');
+  const [lastPlacedOrder, setLastPlacedOrder] = useState<{
+    orderCode: string;
+    items: { product: KollectionProduct; quantity: number }[];
+    totalAmount: number;
+    customerName: string;
+    customerPhone: string;
+    shippingAddress: string;
+    paymentMethod: string;
+  } | null>(null);
+  const [orderForm, setOrderForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    address: '',
+    notes: ''
+  });
+
+  const getMerchandiseImage = (product: KollectionProduct): string => {
+    const rawImg = product.heroImage || (product as any).image || '';
+    if (rawImg && typeof rawImg === 'string' && !rawImg.includes('/scl/fo/')) {
+      return getImageUrl(rawImg);
+    }
+    return 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=1200&q=85';
+  };
+
+  const loadProducts = async () => {
+    setLoading(true);
+    try {
+      const data = await fetchProductsApi(true);
+      if (Array.isArray(data) && data.length > 0) {
+        const normalized: KollectionProduct[] = data.map((item) => {
+          const resolvedTitle = item.title || item.name || 'Sản phẩm Kollection 4U';
+          const resolvedHero = item.heroImage || (item as any).image || '';
+          const isItemExclusive = item.isExclusive !== undefined ? item.isExclusive : false;
+
+          return {
+            ...item,
+            title: resolvedTitle,
+            name: resolvedTitle,
+            heroImage: resolvedHero,
+            isExclusive: isItemExclusive
+          };
+        });
+        setProducts(normalized);
+      } else {
+        setProducts(DEFAULT_NOMAD_PRODUCTS);
+      }
+    } catch (err: any) {
+      setProducts(DEFAULT_NOMAD_PRODUCTS);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadProducts();
+
+    // Fetch sub-categories that belong to kollection-4u from DB
+    fetchMenuCategoriesApi()
+      .then((menuCats) => {
+        if (Array.isArray(menuCats) && menuCats.length > 0) {
+          setLiveMenuCategories(menuCats);
+        }
+      })
+      .catch(() => { });
+  }, []);
+
+  // Derive unique categories dynamically from products and menu categories (NO hardcoded values)
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+
+    // 1. From live products
+    products.forEach((p) => {
+      if (p.category) {
+        const cleaned = cleanCategoryName(p.category);
+        if (cleaned) set.add(cleaned);
+      }
+      if (Array.isArray((p as any).categories)) {
+        (p as any).categories.forEach((c: string) => {
+          const cleaned = cleanCategoryName(c);
+          if (cleaned) set.add(cleaned);
+        });
+      }
+    });
+
+    // 2. From menu categories (children of kollection-4u or kollection)
+    liveMenuCategories
+      .filter((c) => c.parentSlug === 'kollection-4u' || c.parentSlug === 'kollection')
+      .forEach((c) => {
+        const cleaned = cleanCategoryName(c.name);
+        if (cleaned) set.add(cleaned);
+      });
+
+    return Array.from(set);
+  }, [products, liveMenuCategories]);
+
+  // Dynamic Bento Cards derived directly from available categories
+  const dynamicFeaturedCategories = useMemo(() => {
+    return availableCategories.map((catName, index) => {
+      const matchingProduct = products.find((p) => {
+        const normP = normalizeCategoryStr(p.category || '');
+        const normC = normalizeCategoryStr(catName);
+        return normP === normC || normP.includes(normC) || normC.includes(normP);
+      });
+
+      const matchingMenuCat = liveMenuCategories.find(
+        (c) => normalizeCategoryStr(c.name) === normalizeCategoryStr(catName)
+      );
+
+      const subtitle =
+        matchingMenuCat?.description ||
+        matchingProduct?.subtitle ||
+        (matchingProduct ? matchingProduct.title : 'Sản phẩm chọn lọc độc bản 4U');
+
+      const image = matchingProduct?.heroImage
+        ? getImageUrl(matchingProduct.heroImage)
+        : 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=1200&q=85';
+
+      return {
+        id: `cat-${index}`,
+        name: catName,
+        subtitle,
+        categoryKey: catName,
+        image,
+        fallbackImage: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=1200&q=85'
+      };
+    });
+  }, [availableCategories, products, liveMenuCategories]);
+
+  // Sync category filter from URL path (e.g. /kollection-4u/goi-mat -> 'Bạn đồng hành trong Retreat')
+  useEffect(() => {
+    if (!currentPath) return;
+    const cleanPath = currentPath.split(/[?#]/)[0].replace(/\/+$/, '');
+    const segments = cleanPath.split('/').filter(Boolean);
+
+    if (segments.length >= 2 && (segments[0] === 'kollection-4u' || segments[0] === 'kollection')) {
+      const subSlug = segments[1].toLowerCase();
+      if (subSlug === 'all' || subSlug === 'tat-ca') {
+        setSelectedCategory('All');
+      } else if (subSlug === 'doc-quyen' || subSlug === 'dac-tuyen') {
+        setSelectedCategory('doc-quyen');
+      } else {
+        // Find matching category by slug or name
+        const matchCat = liveMenuCategories.find(
+          (c) => c.slug === subSlug || normalizeCategoryStr(c.slug) === normalizeCategoryStr(subSlug)
+        );
+        if (matchCat) {
+          setSelectedCategory(cleanCategoryName(matchCat.name));
+        } else {
+          const found = availableCategories.find(
+            (c) =>
+              normalizeCategoryStr(c) === normalizeCategoryStr(subSlug) ||
+              normalizeCategoryStr(c).replace(/\s+/g, '-') === subSlug
+          );
+          setSelectedCategory(found || subSlug);
+        }
+      }
+    } else if (segments.length === 1 && (segments[0] === 'kollection-4u' || segments[0] === 'kollection')) {
+      setSelectedCategory('All');
+    }
+  }, [currentPath, liveMenuCategories, availableCategories]);
+
+  // Handler to select category & reset to All cleanly
+  const handleSelectCategory = (cat: string) => {
+    setSelectedCategory(cat);
+    if (cat === 'All') {
+      setSelectedPriceRange('All');
+      setSearchQuery('');
+      if (onNavigate) {
+        onNavigate('/kollection-4u');
+      }
+    }
+    scrollToSection('product-catalog');
+  };
+
+  // Filter & Sort Products
+  const filteredProducts = useMemo(() => {
+    let list = [...products];
+
+    // 1. Category Filter
+    if (selectedCategory !== 'All') {
+      if (selectedCategory === 'doc-quyen') {
+        list = list.filter(p => p.isExclusive === true || (p as any).badge === 'Độc Quyền' || (p as any).badge === 'Đặc Tuyển');
+      } else {
+        const normQuery = normalizeCategoryStr(selectedCategory);
+        list = list.filter(p => {
+          const normCat = normalizeCategoryStr(p.category || '');
+          const catsArray = Array.isArray((p as any).categories) ? (p as any).categories : [];
+          return (
+            normCat === normQuery ||
+            normCat.includes(normQuery) ||
+            normQuery.includes(normCat) ||
+            catsArray.some((c: string) => {
+              const normC = normalizeCategoryStr(c);
+              return normC === normQuery || normC.includes(normQuery) || normQuery.includes(normC);
+            }) ||
+            (p.slug && normalizeCategoryStr(p.slug).includes(normQuery))
+          );
+        });
+      }
+    }
+
+    // 2. Price Range Filter
+    if (selectedPriceRange === 'under-500k') {
+      list = list.filter(p => (p.price || 0) < 500000);
+    } else if (selectedPriceRange === '500k-2m') {
+      list = list.filter(p => (p.price || 0) >= 500000 && (p.price || 0) <= 2000000);
+    } else if (selectedPriceRange === 'above-2m') {
+      list = list.filter(p => (p.price || 0) > 2000000);
+    }
+
+    // 3. Search Query
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(p =>
+        (p.title || (p as any).name || '').toLowerCase().includes(q) ||
+        (p.subtitle || '').toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q)
+      );
+    }
+
+    // 4. Sorting
+    switch (sortBy) {
+      case 'price-asc':
+        list.sort((a, b) => (a.price || 0) - (b.price || 0));
+        break;
+      case 'price-desc':
+        list.sort((a, b) => (b.price || 0) - (a.price || 0));
+        break;
+      case 'featured':
+        list.sort((a, b) => (b.isBestSeller ? 1 : 0) - (a.isBestSeller ? 1 : 0));
+        break;
+      case 'newest':
+      default:
+        list.sort((a, b) => ((b.id as number) || 0) - ((a.id as number) || 0));
+        break;
+    }
+
+    return list;
+  }, [products, selectedCategory, selectedPriceRange, searchQuery, sortBy]);
+
+  // Cart Operations
+  const handleAddToCart = (product: KollectionProduct, qty = 1, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const productName = product.title || (product as any).name || 'Sản phẩm';
+    setCartItems(prev => {
+      const existing = prev.find(item => item.product.id === product.id || item.product.slug === product.slug);
+      if (existing) {
+        return prev.map(item =>
+          item.product.id === product.id || item.product.slug === product.slug
+            ? { ...item, quantity: item.quantity + qty }
+            : item
+        );
+      }
+      return [...prev, { product, quantity: qty }];
+    });
+    toast?.show?.(`Đã thêm "${productName}" vào giỏ hàng!`, 'success');
+  };
+
+  const handleUpdateCartQty = (productId: number | string | undefined, slug: string, delta: number) => {
+    setCartItems(prev =>
+      prev
+        .map(item => {
+          if (item.product.id === productId || item.product.slug === slug) {
+            const nextQty = item.quantity + delta;
+            return nextQty > 0 ? { ...item, quantity: nextQty } : null;
+          }
+          return item;
+        })
+        .filter(Boolean) as { product: KollectionProduct; quantity: number }[]
+    );
+  };
+
+  const cartTotalItems = useMemo(() => {
+    return cartItems.reduce((acc, curr) => acc + curr.quantity, 0);
+  }, [cartItems]);
+
+  const cartTotalPrice = useMemo(() => {
+    return cartItems.reduce((acc, curr) => acc + curr.product.price * curr.quantity, 0);
+  }, [cartItems]);
+
+  const formatVnd = (val?: number) => {
+    if (!val) return '0 ₫';
+    return `${val.toLocaleString('vi-VN')} ₫`;
+  };
+
+  const scrollToSection = (elementId: string) => {
+    const el = document.getElementById(elementId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const handleOpenCheckout = () => {
+    if (cartItems.length === 0) {
+      toast?.show?.('Giỏ hàng trống! Vui lòng chọn sản phẩm trước khi thanh toán.', 'warning');
+      return;
+    }
+    setCartOpen(false);
+    setCheckoutStep('FORM');
+    setUpsellSelectedMap({});
+    setCheckoutModalOpen(true);
+  };
+
+  const recommendedUpsellProducts = useMemo(() => {
+    if (!cartItems.length) return products.slice(0, 4);
+    const cartIds = new Set(cartItems.map(i => String(i.product.id || i.product.slug)));
+    const cartCategories = new Set(
+      cartItems.map(i => (i.product.category || '').toLowerCase()).filter(Boolean)
+    );
+
+    // 1. First priority: Same category items not yet in cart
+    const sameCategory = products.filter(p => {
+      const pId = String(p.id || p.slug);
+      const pCat = (p.category || '').toLowerCase();
+      return !cartIds.has(pId) && cartCategories.has(pCat);
+    });
+
+    // 2. Second priority: Other popular items in shop
+    const otherItems = products.filter(p => {
+      const pId = String(p.id || p.slug);
+      return !cartIds.has(pId) && !sameCategory.some(sc => String(sc.id || sc.slug) === pId);
+    });
+
+    return [...sameCategory, ...otherItems].slice(0, 4);
+  }, [cartItems, products]);
+
+  const activeUpsellItems = useMemo(() => {
+    return Object.entries(upsellSelectedMap)
+      .map(([idOrSlug, qty]) => {
+        if (qty <= 0) return null;
+        const prod = products.find(p => String(p.id) === idOrSlug || String(p.slug) === idOrSlug);
+        if (!prod) return null;
+        return { product: prod, quantity: qty };
+      })
+      .filter(Boolean) as { product: KollectionProduct; quantity: number }[];
+  }, [upsellSelectedMap, products]);
+
+  const upsellTotalPrice = useMemo(() => {
+    return activeUpsellItems.reduce((acc, curr) => acc + (curr.product.price || 0) * curr.quantity, 0);
+  }, [activeUpsellItems]);
+
+  const finalCombinedTotalPrice = useMemo(() => {
+    return cartTotalPrice + upsellTotalPrice;
+  }, [cartTotalPrice, upsellTotalPrice]);
+
+  const finalCombinedTotalItems = useMemo(() => {
+    const upsellQty = activeUpsellItems.reduce((acc, curr) => acc + curr.quantity, 0);
+    return cartTotalItems + upsellQty;
+  }, [cartTotalItems, activeUpsellItems]);
+
+  const handleToggleUpsellItem = (product: KollectionProduct, delta: number) => {
+    const key = String(product.id || product.slug);
+    setUpsellSelectedMap(prev => {
+      const currentQty = prev[key] || 0;
+      const nextQty = Math.max(0, currentQty + delta);
+      if (nextQty === 0) {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      return { ...prev, [key]: nextQty };
+    });
+  };
+
+  const handleProceedToUpsell = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orderForm.fullName.trim() || !orderForm.phone.trim() || !orderForm.email.trim()) {
+      toast?.show?.('Vui lòng điền Họ tên, Số điện thoại và Email nhận xác nhận đơn hàng.', 'warning');
+      return;
+    }
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailPattern.test(orderForm.email.trim())) {
+      toast?.show?.('Vui lòng nhập định dạng Email hợp lệ để nhận mã đơn hàng.', 'warning');
+      return;
+    }
+    // Proceed to Step 2: UPSELL
+    setCheckoutStep('UPSELL');
+  };
+
+  const handleConfirmFinalOrder = async (includeUpsell = true) => {
+    setOrderSubmitting(true);
+    try {
+      const generatedOrderCode = `ORD-${Date.now().toString().slice(-6)}`;
+      const finalItemsList = includeUpsell
+        ? [...cartItems, ...activeUpsellItems]
+        : [...cartItems];
+
+      const finalTotal = includeUpsell ? finalCombinedTotalPrice : cartTotalPrice;
+
+      const orderItemsData = finalItemsList.map(i => ({
+        productId: Number(i.product.id) || undefined,
+        productTitle: String(i.product.title || (i.product as any).name || 'Sản phẩm 4U'),
+        productSku: i.product.sku || '',
+        price: Number(i.product.price) || 0,
+        quantity: Number(i.quantity) || 1,
+        subtotal: Number(i.product.price * i.quantity) || 0,
+        heroImage: i.product.heroImage || ''
+      }));
+
+      const paymentMethodStr = hasTransferred ? 'Chuyển khoản QR (Đã quét)' : 'COD / Thanh toán khi nhận hàng';
+
+      await createShopOrderApi({
+        orderCode: generatedOrderCode,
+        customerName: orderForm.fullName.trim(),
+        customerPhone: orderForm.phone.trim(),
+        customerEmail: orderForm.email.trim() || undefined,
+        shippingAddress: orderForm.address.trim() || 'Chưa cung cấp',
+        paymentMethod: paymentMethodStr,
+        orderNotes: orderForm.notes.trim() || undefined,
+        totalAmount: finalTotal,
+        shippingFee: 0,
+        status: hasTransferred ? 'Đã thanh toán (Chờ giao)' : 'Chờ xác nhận',
+        createdAt: new Date().toISOString(),
+        items: orderItemsData
+      });
+
+      setLastOrderCode(generatedOrderCode);
+      setLastPlacedOrder({
+        orderCode: generatedOrderCode,
+        items: finalItemsList,
+        totalAmount: finalTotal,
+        customerName: orderForm.fullName.trim(),
+        customerPhone: orderForm.phone.trim(),
+        shippingAddress: orderForm.address.trim() || 'Chưa cung cấp',
+        paymentMethod: paymentMethodStr
+      });
+
+      setCheckoutStep('SUCCESS');
+      setCartItems([]);
+      setUpsellSelectedMap({});
+      toast?.show?.('Đặt hàng thành công! Đội ngũ 4U sẽ liên hệ xác nhận đơn hàng.', 'success');
+    } catch (err: any) {
+      toast?.show?.('Gửi đơn hàng thất bại: ' + (err?.message || err), 'error');
+    } finally {
+      setOrderSubmitting(false);
+    }
+  };
+
+  const getProductGallery = (product: KollectionProduct): string[] => {
+    if (product.gallery && Array.isArray(product.gallery) && product.gallery.length > 0) {
+      const validImages = product.gallery.filter(img => {
+        if (!img || typeof img !== 'string') return false;
+        if (img.includes('dropbox.com') && (img.includes('/scl/fo/') || !img.match(/\.(jpeg|jpg|png|webp|gif|svg)/i))) {
+          return false;
+        }
+        return true;
+      });
+      if (validImages.length > 0) return validImages;
+    }
+    const hero = product.heroImage || (product as any).image || '';
+    return [hero || 'https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=1000&q=85'];
+  };
+
+  return (
+    <div
+      style={{
+        backgroundColor: '#f8f9fa',
+        color: '#191c1d',
+        fontFamily: "'Source Sans 3', 'Source Sans Pro', sans-serif",
+        minHeight: '100vh',
+        width: '100%',
+        overflowX: 'hidden'
+      }}
+    >
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&display=swap');
+
+        .font-headline {
+          font-family: 'Source Sans 3', 'Source Sans Pro', sans-serif;
+        }
+
+        .zannier-title-italic {
+          font-family: 'Libre Caslon Text', 'Playfair Display', Georgia, serif;
+          font-style: italic;
+          font-weight: 400;
+        }
+
+        .nomad-card {
+          background: transparent !important;
+          border: none !important;
+          box-shadow: none !important;
+        }
+        .nomad-card:hover {
+          background: transparent !important;
+          box-shadow: none !important;
+        }
+
+        .nomad-img-zoom {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+          transition: transform 1.1s cubic-bezier(0.16, 1, 0.3, 1), filter 0.6s ease;
+        }
+        .nomad-card:hover .nomad-img-zoom {
+          transform: scale(1.05);
+        }
+
+        .kollection-grid-2col {
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 64px 48px;
+          width: 100%;
+        }
+
+        @media (max-width: 992px) {
+          .kollection-grid-2col {
+            grid-template-columns: 1fr !important;
+            gap: 40px !important;
+          }
+          .kollection-full-padding {
+            padding-left: 20px !important;
+            padding-right: 20px !important;
+          }
+        }
+      `}</style>
+
+      {/* ══════════════════════════════════════════════════════════════
+          1. FLOATING SHOPPING CART BUTTON (BOTTOM-LEFT / FREE OF OVERLAPS)
+      ══════════════════════════════════════════════════════════════ */}
+      <button
+        onClick={() => setCartOpen(true)}
+        aria-label="Xem giỏ hàng"
+        style={{
+          position: 'fixed',
+          bottom: '28px',
+          left: '28px',
+          zIndex: 9990,
+          backgroundColor: '#065f46',
+          color: '#ffffff',
+          border: '2px solid rgba(255, 255, 255, 0.3)',
+          borderRadius: '9999px',
+          padding: '13px 22px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          boxShadow: '0 10px 30px rgba(6, 95, 70, 0.45), 0 4px 12px rgba(0,0,0,0.15)',
+          cursor: 'pointer',
+          fontSize: '14px',
+          fontWeight: 700,
+          transition: 'all 0.25s cubic-bezier(.22,.61,.36,1)'
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.transform = 'translateY(-3px) scale(1.04)';
+          e.currentTarget.style.backgroundColor = '#044e39';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.transform = 'translateY(0) scale(1)';
+          e.currentTarget.style.backgroundColor = '#065f46';
+        }}
+      >
+        <ShoppingCart size={19} />
+        <span>Giỏ hàng</span>
+        {cartTotalItems > 0 && (
+          <span style={{
+            backgroundColor: '#ffffff',
+            color: '#065f46',
+            fontSize: '12px',
+            fontWeight: 800,
+            padding: '2px 8px',
+            borderRadius: '9999px',
+            marginLeft: '2px',
+            boxShadow: '0 2px 6px rgba(0,0,0,0.1)'
+          }}>
+            {cartTotalItems}
+          </span>
+        )}
+      </button>
+
+      {/* ══════════════════════════════════════════════════════════════
+          2. HERO BANNER (ALPINE EXPLORER CINEMATIC SUNRISE)
+      ══════════════════════════════════════════════════════════════ */}
+      <header
+        style={{
+          position: 'relative',
+          width: '100%',
+          minHeight: '614px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+          padding: '140px 20px 80px 20px',
+          boxSizing: 'border-box'
+        }}
+      >
+        <div style={{ position: 'absolute', inset: 0, zIndex: 0 }}>
+          <img
+            src="https://lh3.googleusercontent.com/aida-public/AB6AXuBcszqcldVLF0EfwlO2-_4xCGXnH3xjDxiNGdwigmieC2iBThbIkf5XXjSd63-QuD0tXb4b58-CntnZYwIsIJb-2difqWQpGBLQ9xksr0LFrNpqmrHRv2H0fHSvtaQ5BNR3E1ZG2IVcduNmSlRO-ZsoJ-QSH9nwR56Oev4xvsOTMpOfpLXWWnPvbhpWdkMamQbu_hJaY5x9cZjF9HGXjIqrWUfsIZ3tptTPkzGTSXqL6CwbiDEnnBF_"
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=2560&q=85';
+            }}
+            alt="Alpine Explorer Mountain Sunrise"
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              objectPosition: 'center',
+              filter: 'brightness(0.85)'
+            }}
+          />
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              backgroundColor: 'rgba(0, 0, 0, 0.42)'
+            }}
+          />
+        </div>
+
+        <ScrollReveal>
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 10,
+              textAlign: 'center',
+              maxWidth: '820px',
+              margin: '0 auto',
+              padding: '0 20px'
+            }}
+          >
+            <h1
+              className="font-headline"
+              style={{
+                fontSize: 'clamp(34px, 4.5vw, 48px)',
+                lineHeight: '56px',
+                letterSpacing: '-0.02em',
+                fontWeight: 700,
+                color: '#ffffff',
+                marginBottom: '24px',
+                textShadow: '0 3px 20px rgba(0,0,0,0.6)'
+              }}
+            >
+              Trang bị cho chuyến phiêu lưu tiếp theo
+            </h1>
+
+            <p
+              style={{
+                fontSize: 'clamp(16px, 1.6vw, 18px)',
+                lineHeight: '28px',
+                color: 'rgba(255, 255, 255, 0.92)',
+                marginBottom: '48px',
+                textShadow: '0 2px 10px rgba(0,0,0,0.5)',
+                maxWidth: '680px',
+                margin: '0 auto 36px auto'
+              }}
+            >
+              Các sản phẩm du lịch được tuyển chọn kỹ lưỡng, quà lưu niệm thủ công và những vật dụng thiết yếu được thiết kế cho người khám phá hiện đại.
+            </p>
+
+            <button
+              onClick={() => scrollToSection('product-catalog')}
+              style={{
+                backgroundColor: '#065f46',
+                color: '#ffffff',
+                padding: '14px 36px',
+                borderRadius: '0.25rem',
+                fontSize: '14px',
+                fontWeight: 600,
+                letterSpacing: '0.01em',
+                border: 'none',
+                cursor: 'pointer',
+                boxShadow: '0 4px 14px rgba(6, 95, 70, 0.45)',
+                transition: 'all 0.2s ease',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px'
+              }}
+              onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.03)'}
+              onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
+            >
+              <span>Khám phá Bộ sưu tập</span>
+            </button>
+          </div>
+        </ScrollReveal>
+      </header>
+
+      {/* ══════════════════════════════════════════════════════════════
+          3. MAIN CONTENT (FULL WIDTH EDGE-TO-EDGE)
+      ══════════════════════════════════════════════════════════════ */}
+      <main style={{ width: '100%', padding: '48px 0 80px 0' }}>
+
+        {/* ──────────────────────────────────────────────────────────────
+            3.1 CATEGORY SELECTION (BENTO GRID 3-COLUMN)
+        ────────────────────────────────────────────────────────────── */}
+        <section
+          className="kollection-full-padding"
+          style={{
+            width: '100%',
+            maxWidth: '100%',
+            margin: '0 auto 48px auto',
+            padding: '0 48px',
+            boxSizing: 'border-box'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '24px' }}>
+            <h2
+              className="font-headline"
+              style={{
+                fontSize: '32px',
+                lineHeight: '40px',
+                fontWeight: 700,
+                color: '#191c1d',
+                margin: 0
+              }}
+            >
+              Danh mục nổi bật
+            </h2>
+
+            <button
+              onClick={() => handleSelectCategory('All')}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#004532',
+                fontSize: '14px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px'
+              }}
+            >
+              <span>Xem tất cả</span>
+              <ArrowRight size={16} />
+            </button>
+          </div>
+
+          {/* Dynamic Bento Cards */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px', minHeight: '300px' }}>
+            {dynamicFeaturedCategories.map((cat) => (
+              <div
+                key={cat.id}
+                onClick={() => handleSelectCategory(cat.categoryKey)}
+                className="group"
+                style={{
+                  position: 'relative',
+                  height: '300px',
+                  borderRadius: '16px',
+                  overflow: 'hidden',
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 20px rgba(0,0,0,0.06)'
+                }}
+              >
+                <img
+                  src={cat.image}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = cat.fallbackImage;
+                  }}
+                  alt={cat.name}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    transition: 'transform 0.7s ease'
+                  }}
+                  onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.05)'}
+                  onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'linear-gradient(to top, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 100%)',
+                    pointerEvents: 'none'
+                  }}
+                />
+                <div style={{ position: 'absolute', bottom: 0, left: 0, padding: '24px', zIndex: 2 }}>
+                  <h3
+                    className="font-headline"
+                    style={{
+                      fontSize: '24px',
+                      lineHeight: '32px',
+                      fontWeight: 600,
+                      color: '#ffffff',
+                      margin: '0 0 2px 0'
+                    }}
+                  >
+                    {cat.name}
+                  </h3>
+                  <p style={{ fontSize: '16px', lineHeight: '24px', color: 'rgba(255,255,255,0.8)', margin: 0 }}>
+                    {cat.subtitle}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* ──────────────────────────────────────────────────────────────
+            3.2 MAIN PRODUCT AREA (FULL WIDTH 2-COLUMN GRID)
+        ────────────────────────────────────────────────────────────── */}
+        <div
+          id="product-catalog"
+          className="kollection-full-padding"
+          style={{
+            width: '100%',
+            maxWidth: '100%',
+            padding: '0 48px 120px',
+            boxSizing: 'border-box'
+          }}
+        >
+          {/* Top Filters Bar */}
+          <div
+            style={{
+              backgroundColor: '#ffffff',
+              padding: '16px 24px',
+              borderRadius: '20px',
+              border: '1px solid rgba(190, 201, 194, 0.3)',
+              boxShadow: '0 4px 20px rgba(0,0,0,0.03)',
+              display: 'flex',
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '16px',
+              marginBottom: '40px'
+            }}
+          >
+            {/* Filter Selects */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '16px' }}>
+              <span className="font-headline" style={{ fontSize: '16px', fontWeight: 700, color: '#191c1d' }}>
+                Bộ lọc:
+              </span>
+
+              {/* Category Filter with Exclusive Option */}
+              <select
+                value={selectedCategory}
+                onChange={(e) => handleSelectCategory(e.target.value)}
+                style={{
+                  borderRadius: '999px',
+                  border: '1px solid rgba(16, 32, 27, 0.15)',
+                  backgroundColor: '#ffffff',
+                  fontSize: '14px',
+                  color: '#191c1d',
+                  padding: '9px 18px',
+                  outline: 'none',
+                  cursor: 'pointer',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                }}
+              >
+                <option value="All">Danh mục: Tất cả</option>
+                <option value="doc-quyen">✨ Sản phẩm Độc quyền</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+
+              {/* Price Filter */}
+              <select
+                value={selectedPriceRange}
+                onChange={(e) => setSelectedPriceRange(e.target.value)}
+                style={{
+                  borderRadius: '999px',
+                  border: '1px solid rgba(16, 32, 27, 0.15)',
+                  backgroundColor: '#ffffff',
+                  fontSize: '14px',
+                  color: '#191c1d',
+                  padding: '9px 18px',
+                  outline: 'none',
+                  cursor: 'pointer',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                }}
+              >
+                <option value="All">Giá: Tất cả</option>
+                <option value="under-500k">Dưới 500.000 ₫</option>
+                <option value="500k-2m">500.000 ₫ - 2.000.000 ₫</option>
+                <option value="above-2m">Trên 2.000.000 ₫</option>
+              </select>
+            </div>
+
+            {/* Counter & Sort */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '16px' }}>
+              <p style={{ fontSize: '14px', color: '#555f6d', margin: 0 }}>
+                Hiển thị <strong style={{ color: '#224a49' }}>{filteredProducts.length}</strong> sản phẩm tinh tuyển
+              </p>
+
+              <select
+                value={sortBy}
+                onChange={(e: any) => setSortBy(e.target.value)}
+                style={{
+                  borderRadius: '999px',
+                  border: '1px solid rgba(16, 32, 27, 0.15)',
+                  backgroundColor: '#ffffff',
+                  fontSize: '14px',
+                  color: '#191c1d',
+                  padding: '9px 18px',
+                  outline: 'none',
+                  cursor: 'pointer',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                }}
+              >
+                <option value="newest">Mới nhất</option>
+                <option value="featured">Bán chạy nhất</option>
+                <option value="price-asc">Giá: Thấp đến Cao</option>
+                <option value="price-desc">Giá: Cao đến Thấp</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Product Grid (2 columns full width) */}
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: '80px 20px' }}>
+              <RefreshCw size={36} className="spin" style={{ color: '#065f46', margin: '0 auto 16px auto' }} />
+              <p style={{ fontSize: '16px', color: '#555f6d' }}>Đang nạp danh mục sản phẩm...</p>
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '80px 20px', backgroundColor: '#ffffff', borderRadius: '24px', border: '1px solid rgba(190, 201, 194, 0.3)' }}>
+              <ShoppingBag size={44} style={{ color: '#555f6d', opacity: 0.5, margin: '0 auto 14px auto' }} />
+              <h3 className="font-headline" style={{ fontSize: '20px', fontWeight: 600, color: '#191c1d', margin: '0 0 6px 0' }}>
+                Không tìm thấy sản phẩm phù hợp
+              </h3>
+              <p style={{ color: '#555f6d', fontSize: '14px', margin: '0 0 16px 0' }}>
+                Hãy thử chọn mức giá hoặc danh mục khác.
+              </p>
+              <button
+                onClick={() => { setSelectedCategory('All'); setSelectedPriceRange('All'); setSearchQuery(''); }}
+                style={{ padding: '10px 24px', borderRadius: '999px', backgroundColor: '#065f46', color: '#ffffff', fontWeight: 600, border: 'none', cursor: 'pointer' }}
+              >
+                Xem tất cả sản phẩm
+              </button>
+            </div>
+          ) : (
+            <div className="kollection-grid-2col">
+              {filteredProducts.map((product, pIdx) => {
+                const discountPercent = product.originalPrice && product.originalPrice > product.price
+                  ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
+                  : 0;
+
+                const displayTitle = product.title || (product as any).name || 'Sản phẩm Kollection 4U';
+                const displayImage = getMerchandiseImage(product);
+
+                return (
+                  <ScrollReveal key={product.id || product.slug || pIdx} delay={(pIdx % 2) * 80}>
+                    <div
+                      className="nomad-card"
+                      onClick={() => {
+                        setActiveImageIndex(0);
+                        setActiveProduct(product);
+                      }}
+                      style={{
+                        background: 'transparent',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        height: '100%',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <div>
+                        {/* Image Frame: Full-bleed clamp(440px, 52vh, 580px) */}
+                        <div
+                          style={{
+                            position: 'relative',
+                            width: '100%',
+                            height: 'clamp(440px, 52vh, 580px)',
+                            backgroundColor: '#f3f4f5',
+                            overflow: 'hidden',
+                            borderRadius: '24px',
+                            marginBottom: '26px',
+                            boxShadow: '0 20px 50px rgba(16, 32, 27, 0.12)'
+                          }}
+                        >
+                          {/* Top Left Badges: Exclusive / Sale / Best Seller / New */}
+                          <div style={{ position: 'absolute', top: '20px', left: '20px', zIndex: 10, display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            {product.isExclusive && (
+                              <span
+                                style={{
+                                  backgroundColor: '#004532',
+                                  color: '#a6f2d1',
+                                  border: '1px solid rgba(166, 242, 209, 0.4)',
+                                  padding: '6px 14px',
+                                  borderRadius: '999px',
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  boxShadow: '0 2px 8px rgba(0, 69, 50, 0.4)'
+                                }}
+                              >
+                                <Sparkles size={12} /> Độc quyền
+                              </span>
+                            )}
+                            {discountPercent > 0 && (
+                              <span style={{ backgroundColor: '#ba1a1a', color: '#ffffff', padding: '6px 14px', borderRadius: '999px', fontSize: '12px', fontWeight: 700 }}>
+                                -{discountPercent}%
+                              </span>
+                            )}
+                            {product.isBestSeller && (
+                              <span style={{ backgroundColor: '#065f46', color: '#ffffff', padding: '6px 14px', borderRadius: '999px', fontSize: '12px', fontWeight: 600 }}>
+                                Bán chạy
+                              </span>
+                            )}
+                            {product.isNewArrival && (
+                              <span style={{ backgroundColor: '#ffb960', color: '#563400', padding: '6px 14px', borderRadius: '999px', fontSize: '12px', fontWeight: 700 }}>
+                                Mới
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Top Right Category Pill */}
+                          <div style={{ position: 'absolute', top: '20px', right: '20px', zIndex: 10, display: 'flex', gap: '6px' }}>
+                            <span
+                              style={{
+                                backgroundColor: 'rgba(248, 249, 250, 0.92)',
+                                color: '#191c1d',
+                                backdropFilter: 'blur(8px)',
+                                padding: '6px 16px',
+                                borderRadius: '9999px',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                border: '1px solid rgba(190, 201, 194, 0.3)',
+                                boxShadow: '0 2px 8px rgba(0,0,0,0.08)'
+                              }}
+                            >
+                              {product.category || 'Retreat'}
+                            </span>
+                          </div>
+
+                          {/* Product Image with Zoom */}
+                          <img
+                            className="nomad-img-zoom"
+                            src={displayImage}
+                            alt={displayTitle}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=1000&q=85';
+                            }}
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover'
+                            }}
+                          />
+                        </div>
+
+                        {/* Card Content Body */}
+                        <div style={{ padding: '0 4px' }}>
+                          <span
+                            style={{
+                              display: 'block',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              letterSpacing: '0.12em',
+                              textTransform: 'uppercase',
+                              color: '#425c5a',
+                              marginBottom: '8px'
+                            }}
+                          >
+                            KOLLECTION 4U • {product.category || 'Thủ Công Tinh Tuyển'}
+                          </span>
+
+                          <h3
+                            className="zannier-title-italic"
+                            style={{
+                              fontSize: 'clamp(26px, 2.6vw, 36px)',
+                              color: '#224a49',
+                              margin: '0 0 10px 0',
+                              lineHeight: 1.25
+                            }}
+                          >
+                            {displayTitle}
+                          </h3>
+
+                          <p
+                            style={{
+                              fontSize: '15.5px',
+                              lineHeight: 1.75,
+                              color: '#405246',
+                              margin: '0 0 18px 0',
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden'
+                            }}
+                          >
+                            {product.subtitle || product.description}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Price and Cart Button Action Row */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          paddingTop: '16px',
+                          borderTop: '1px solid rgba(16, 32, 27, 0.1)',
+                          marginTop: '12px'
+                        }}
+                      >
+                        <div>
+                          <span style={{ fontSize: '11px', color: '#425c5a', display: 'block', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                            Giá niêm yết
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
+                            <strong style={{ fontSize: '22px', fontWeight: 800, color: '#224a49' }}>
+                              {formatVnd(product.price)}
+                            </strong>
+                            {product.originalPrice && product.originalPrice > product.price && (
+                              <span style={{ fontSize: '14px', color: '#88988e', textDecoration: 'line-through' }}>
+                                {formatVnd(product.originalPrice)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveProduct({ ...product, title: displayTitle });
+                            }}
+                            style={{
+                              background: 'transparent',
+                              border: '1px solid rgba(16, 32, 27, 0.2)',
+                              color: '#224a49',
+                              padding: '10px 20px',
+                              borderRadius: '999px',
+                              fontSize: '13px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              transition: 'all 0.2s ease'
+                            }}
+                          >
+                            Chi tiết
+                          </button>
+                          <button
+                            aria-label="Thêm vào giỏ hàng"
+                            onClick={(e) => handleAddToCart({ ...product, title: displayTitle }, 1, e)}
+                            style={{
+                              backgroundColor: '#224a49',
+                              color: '#ffffff',
+                              padding: '10px 22px',
+                              borderRadius: '999px',
+                              border: 'none',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              fontSize: '13px',
+                              fontWeight: 700,
+                              boxShadow: '0 4px 14px rgba(34, 74, 73, 0.25)',
+                              transition: 'transform 0.2s ease'
+                            }}
+                          >
+                            <ShoppingCart size={16} />
+                            <span>Chọn mua</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </ScrollReveal>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* ══════════════════════════════════════════════════════════════
+          4. SLIDE-OVER SHOPPING CART DRAWER
+      ══════════════════════════════════════════════════════════════ */}
+      {cartOpen && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(0,0,0,0.5)',
+          backdropFilter: 'blur(4px)',
+          zIndex: 10000,
+          display: 'flex',
+          justifyContent: 'flex-end'
+        }}>
+          <div style={{
+            width: '100%',
+            maxWidth: '440px',
+            backgroundColor: '#ffffff',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            boxShadow: '-10px 0 30px rgba(0,0,0,0.15)',
+            padding: '28px',
+            boxSizing: 'border-box'
+          }}>
+            {/* Drawer Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #f0f0f0', paddingBottom: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '18px', fontWeight: 700, color: '#191c1d' }}>
+                <ShoppingCart size={20} style={{ color: '#065f46' }} /> Giỏ hàng của bạn ({cartTotalItems})
+              </div>
+              <button onClick={() => setCartOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#555f6d' }}>
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Cart Items List */}
+            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {cartItems.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '60px 0', color: '#555f6d' }}>
+                  <ShoppingBag size={40} style={{ margin: '0 auto 12px auto', opacity: 0.5 }} />
+                  <p style={{ fontSize: '15px', margin: 0 }}>Chưa có sản phẩm nào trong giỏ hàng</p>
+                </div>
+              ) : (
+                cartItems.map(({ product, quantity }) => (
+                  <div key={product.id || product.slug} style={{ display: 'flex', gap: '12px', alignItems: 'center', padding: '12px', backgroundColor: '#f8f9fa', borderRadius: '0.375rem', border: '1px solid #edeeef' }}>
+                    <img 
+                      src={getMerchandiseImage(product)} 
+                      alt={product.title || ''} 
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=600&q=80';
+                      }}
+                      style={{ width: '60px', height: '60px', borderRadius: '0.25rem', objectFit: 'cover' }} 
+                    />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: '14px', fontWeight: 600, color: '#191c1d', lineHeight: 1.3 }}>{product.title || (product as any).name}</div>
+                      <div style={{ fontSize: '14px', fontWeight: 700, color: '#004532', marginTop: '3px' }}>{formatVnd(product.price)}</div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #bec9c2', borderRadius: '0.25rem', overflow: 'hidden' }}>
+                      <button onClick={() => handleUpdateCartQty(product.id, product.slug, -1)} style={{ padding: '4px 8px', background: '#ffffff', border: 'none', cursor: 'pointer' }}><Minus size={12} /></button>
+                      <span style={{ padding: '0 8px', fontSize: '12px', fontWeight: 700 }}>{quantity}</span>
+                      <button onClick={() => handleUpdateCartQty(product.id, product.slug, 1)} style={{ padding: '4px 8px', background: '#ffffff', border: 'none', cursor: 'pointer' }}><Plus size={12} /></button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Drawer Footer & Checkout */}
+            {cartItems.length > 0 && (
+              <div style={{ borderTop: '1px solid #edeeef', paddingTop: '16px', marginTop: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '15px', fontWeight: 600, marginBottom: '14px' }}>
+                  <span>Tổng tiền thanh toán:</span>
+                  <span style={{ fontSize: '18px', fontWeight: 700, color: '#004532' }}>{formatVnd(cartTotalPrice)}</span>
+                </div>
+                <button
+                  onClick={handleOpenCheckout}
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    borderRadius: '0.25rem',
+                    backgroundColor: '#065f46',
+                    color: '#ffffff',
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    border: 'none',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    boxShadow: '0 4px 14px rgba(6, 95, 70, 0.3)'
+                  }}
+                >
+                  <ShoppingBag size={18} /> Tiến hành đặt hàng
+                </button>
+              </div>
+            )}
+
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════
+          5. PRODUCT DETAIL LIGHTBOX MODAL
+      ══════════════════════════════════════════════════════════════ */}
+      {activeProduct && !checkoutModalOpen && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(0,0,0,0.65)',
+          backdropFilter: 'blur(4px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10000,
+          padding: '20px'
+        }}>
+          <div style={{
+            backgroundColor: '#ffffff',
+            borderRadius: '0.5rem',
+            width: '100%',
+            maxWidth: '860px',
+            maxHeight: '90vh',
+            overflowY: 'auto',
+            boxShadow: '0 25px 60px rgba(0,0,0,0.25)',
+            display: 'grid',
+            gridTemplateColumns: '1.1fr 1.3fr',
+            position: 'relative'
+          }}>
+            <button
+              onClick={() => setActiveProduct(null)}
+              style={{ position: 'absolute', top: '16px', right: '16px', background: '#f3f4f5', border: 'none', borderRadius: '50%', width: '36px', height: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', zIndex: 10 }}
+            >
+              <X size={18} />
+            </button>
+
+            <div style={{ padding: '24px', backgroundColor: '#f8f9fa', borderRight: '1px solid #edeeef' }}>
+              {(() => {
+                const galleryList = getProductGallery(activeProduct);
+                const activeImgSrc = galleryList[activeImageIndex] || activeProduct.heroImage || (activeProduct as any).image || '';
+                return (
+                  <>
+                    <div style={{ width: '100%', height: '340px', borderRadius: '0.25rem', overflow: 'hidden', marginBottom: '12px', backgroundColor: '#ffffff' }}>
+                      <img 
+                        src={getImageUrl(activeImgSrc)} 
+                        alt={activeProduct.title || ''} 
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=1000&q=85';
+                        }}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
+                      />
+                    </div>
+                    {galleryList.length > 1 && (
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        {galleryList.map((img, idx) => (
+                          <div
+                            key={idx}
+                            onClick={() => setActiveImageIndex(idx)}
+                            style={{ 
+                              width: '56px', 
+                              height: '56px', 
+                              borderRadius: '0.25rem', 
+                              overflow: 'hidden', 
+                              cursor: 'pointer', 
+                              border: activeImageIndex === idx ? '2px solid #065f46' : '1px solid #bec9c2' 
+                            }}
+                          >
+                            <img 
+                              src={getImageUrl(img)} 
+                              alt="" 
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=400&q=80';
+                              }}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
+            <div style={{ padding: '32px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#065f46', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    {activeProduct.category}
+                  </span>
+                  {activeProduct.isExclusive && (
+                    <span style={{ backgroundColor: '#004532', color: '#a6f2d1', padding: '2px 8px', borderRadius: '0.25rem', fontSize: '11px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                      <Sparkles size={10} /> Độc quyền
+                    </span>
+                  )}
+                </div>
+                <h2 className="font-headline" style={{ fontSize: '26px', fontWeight: 700, color: '#191c1d', margin: '4px 0 12px 0', lineHeight: 1.25 }}>
+                  {activeProduct.title || (activeProduct as any).name}
+                </h2>
+                <div style={{ fontSize: '22px', fontWeight: 700, color: '#004532', marginBottom: '16px' }}>
+                  {formatVnd(activeProduct.price)}
+                  {activeProduct.originalPrice && activeProduct.originalPrice > activeProduct.price && (
+                    <span style={{ fontSize: '15px', color: '#555f6d', textDecoration: 'line-through', marginLeft: '10px' }}>
+                      {formatVnd(activeProduct.originalPrice)}
+                    </span>
+                  )}
+                </div>
+
+                <p style={{ fontSize: '15px', color: '#555f6d', lineHeight: 1.6, margin: '0 0 24px 0' }}>
+                  {activeProduct.description || activeProduct.subtitle}
+                </p>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #bec9c2', borderRadius: '0.25rem', overflow: 'hidden' }}>
+                    <button onClick={() => setDetailQuantity(Math.max(1, detailQuantity - 1))} style={{ padding: '8px 14px', background: '#ffffff', border: 'none', cursor: 'pointer' }}><Minus size={14} /></button>
+                    <span style={{ padding: '0 12px', fontSize: '14px', fontWeight: 700 }}>{detailQuantity}</span>
+                    <button onClick={() => setDetailQuantity(detailQuantity + 1)} style={{ padding: '8px 14px', background: '#ffffff', border: 'none', cursor: 'pointer' }}><Plus size={14} /></button>
+                  </div>
+                  <button
+                    onClick={() => {
+                      handleAddToCart(activeProduct, detailQuantity);
+                      setActiveProduct(null);
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '12px 24px',
+                      borderRadius: '0.25rem',
+                      backgroundColor: '#065f46',
+                      color: '#ffffff',
+                      fontSize: '14px',
+                      fontWeight: 600,
+                      border: 'none',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      boxShadow: '0 4px 14px rgba(6, 95, 70, 0.35)'
+                    }}
+                  >
+                    <ShoppingCart size={16} /> Thêm vào giỏ hàng
+                  </button>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════
+          6. FAST CHECKOUT & UPSELL MODAL (MULTI-STEP FLOW)
+      ══════════════════════════════════════════════════════════════ */}
+      {checkoutModalOpen && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(0,0,0,0.65)',
+          backdropFilter: 'blur(5px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10000,
+          padding: 'clamp(10px, 2vh, 20px)',
+          boxSizing: 'border-box'
+        }}>
+          <div style={{
+            backgroundColor: '#ffffff',
+            borderRadius: '20px',
+            width: '100%',
+            maxWidth: checkoutStep === 'UPSELL' ? '680px' : '560px',
+            maxHeight: '96vh',
+            overflowY: 'auto',
+            boxShadow: '0 30px 70px rgba(0, 0, 0, 0.35)',
+            padding: 'clamp(20px, 3vh, 32px) clamp(18px, 3vw, 30px)',
+            position: 'relative',
+            boxSizing: 'border-box',
+            fontFamily: "'Work Sans', 'Source Sans 3', 'Source Sans Pro', -apple-system, BlinkMacSystemFont, sans-serif",
+            transition: 'max-width 0.3s ease'
+          }}>
+            <button
+              onClick={() => {
+                setCheckoutModalOpen(false);
+                setCheckoutStep('FORM');
+                setUpsellSelectedMap({});
+              }}
+              style={{
+                position: 'absolute',
+                top: 'clamp(14px, 2vh, 20px)',
+                right: 'clamp(14px, 2vw, 20px)',
+                background: '#f3f4f5',
+                border: 'none',
+                borderRadius: '50%',
+                width: '34px',
+                height: '34px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                color: '#4b5563',
+                transition: 'all 0.2s ease',
+                zIndex: 10
+              }}
+            >
+              <X size={18} />
+            </button>
+
+            {/* ──────────────────────────────────────────────────────────
+                STEP 1: CUSTOMER INFORMATION FORM
+            ────────────────────────────────────────────────────────── */}
+            {checkoutStep === 'FORM' && (
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: '#004532', backgroundColor: '#e8f5e9', padding: '3px 10px', borderRadius: '999px', letterSpacing: '0.05em' }}>
+                    BƯỚC 1/2 • THÔNG TIN ĐẶT HÀNG
+                  </span>
+                </div>
+                <h2 className="font-headline" style={{ fontSize: 'clamp(20px, 2.6vh, 24px)', fontWeight: 800, color: '#111827', margin: '0 0 4px 0', letterSpacing: '-0.01em' }}>
+                  Xác nhận đơn hàng
+                </h2>
+                <p style={{ fontSize: 'clamp(12px, 1.5vh, 13.5px)', color: '#64748b', margin: '0 0 clamp(12px, 1.8vh, 18px) 0', lineHeight: 1.4 }}>
+                  Vui lòng cung cấp thông tin để 4U chuẩn bị và đóng gói giao hàng tận nơi.
+                </p>
+
+                <form onSubmit={handleProceedToUpsell} style={{ display: 'flex', flexDirection: 'column', gap: 'clamp(10px, 1.4vh, 14px)' }}>
+                  {/* 2-Column Responsive Inputs: Họ tên + Số điện thoại */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 'clamp(8px, 1.2vh, 14px)' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#191c1d', marginBottom: '5px' }}>Họ và tên *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Nguyễn Văn A"
+                        value={orderForm.fullName}
+                        onChange={e => setOrderForm({ ...orderForm, fullName: e.target.value })}
+                        style={{ width: '100%', padding: 'clamp(8px, 1.2vh, 11px) 12px', borderRadius: '6px', border: '1px solid #bec9c2', fontSize: '13.5px', boxSizing: 'border-box', outline: 'none' }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#191c1d', marginBottom: '5px' }}>Số điện thoại nhận hàng *</label>
+                      <input
+                        type="tel"
+                        required
+                        placeholder="0987 654 321"
+                        value={orderForm.phone}
+                        onChange={e => setOrderForm({ ...orderForm, phone: e.target.value })}
+                        style={{ width: '100%', padding: 'clamp(8px, 1.2vh, 11px) 12px', borderRadius: '6px', border: '1px solid #bec9c2', fontSize: '13.5px', boxSizing: 'border-box', outline: 'none' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#191c1d', marginBottom: '5px' }}>Email nhận xác nhận đơn hàng & hóa đơn *</label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="email@example.com"
+                      value={orderForm.email}
+                      onChange={e => setOrderForm({ ...orderForm, email: e.target.value })}
+                      style={{ width: '100%', padding: 'clamp(8px, 1.2vh, 11px) 12px', borderRadius: '6px', border: '1px solid #bec9c2', fontSize: '13.5px', boxSizing: 'border-box', outline: 'none' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#191c1d', marginBottom: '5px' }}>Địa chỉ nhận hàng chi tiết</label>
+                    <input
+                      type="text"
+                      placeholder="Số nhà, Tên đường, Phường/Xã, Tỉnh/Thành"
+                      value={orderForm.address}
+                      onChange={e => setOrderForm({ ...orderForm, address: e.target.value })}
+                      style={{ width: '100%', padding: 'clamp(8px, 1.2vh, 11px) 12px', borderRadius: '6px', border: '1px solid #bec9c2', fontSize: '13.5px', boxSizing: 'border-box', outline: 'none' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#191c1d', marginBottom: '5px' }}>Ghi chú đơn hàng</label>
+                    <textarea
+                      rows={2}
+                      placeholder="Ghi chú thêm về thời gian nhận hàng hoặc đóng gói quà..."
+                      value={orderForm.notes}
+                      onChange={e => setOrderForm({ ...orderForm, notes: e.target.value })}
+                      style={{ width: '100%', padding: 'clamp(7px, 1vh, 10px) 12px', borderRadius: '6px', border: '1px solid #bec9c2', fontSize: '13.5px', boxSizing: 'border-box', outline: 'none', resize: 'vertical' }}
+                    />
+                  </div>
+
+                  {/* Cart Summary Card */}
+                  <div style={{ backgroundColor: '#f8f9fa', padding: 'clamp(10px, 1.5vh, 14px) 16px', borderRadius: '8px', border: '1px solid #edeeef' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px', color: '#555f6d', marginBottom: '4px' }}>
+                      <span>Số lượng hiện tại:</span>
+                      <strong>{cartTotalItems} sản phẩm</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'clamp(15px, 2vh, 17px)', fontWeight: 700, color: '#004532' }}>
+                      <span>Tổng tiền hàng:</span>
+                      <span>{formatVnd(cartTotalPrice)}</span>
+                    </div>
+                  </div>
+
+                  {/* QR PAYMENT OPTION PREVIEW */}
+                  <div style={{
+                    backgroundColor: '#f4f7f5',
+                    border: '1px solid #cce3d4',
+                    borderRadius: '12px',
+                    padding: 'clamp(10px, 1.5vh, 14px) 16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 'clamp(6px, 1vh, 10px)'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <QrCode size={18} style={{ color: '#065f46' }} />
+                        <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#224a49', textTransform: 'uppercase' }}>
+                          Quét Mã QR Chuyển Khoản Nhanh
+                        </span>
+                      </div>
+                      <span style={{ fontSize: '11px', fontWeight: 700, backgroundColor: '#dcfce7', color: '#15803d', padding: '2px 8px', borderRadius: '999px', border: '1px solid #bbf7d0' }}>
+                        VietQR 24/7
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <div style={{
+                        width: 'clamp(90px, 12vh, 110px)',
+                        height: 'clamp(90px, 12vh, 110px)',
+                        backgroundColor: '#ffffff',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        padding: '4px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
+                        flexShrink: 0
+                      }}>
+                        <img
+                          src={`https://api.vietqr.io/image/970416-59584569-compact.png?amount=${cartTotalPrice}&addInfo=${encodeURIComponent('4U ' + (orderForm.phone ? orderForm.phone.replace(/\s+/g, '') : 'KOLLECTION'))}&accountName=CONG%20TY%20CP%20THUONG%20MAI%20DU%20LICH%20BON%20TOI%20UU`}
+                          alt="Mã QR Chuyển Khoản ACB"
+                          style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                        />
+                      </div>
+
+                      <div style={{ flex: 1, minWidth: '160px', fontSize: '12px', color: '#334155', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div><span style={{ color: '#64748b' }}>Ngân hàng:</span> <strong style={{ color: '#224a49' }}>Ngân hàng TMCP Á Châu (ACB)</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Chi nhánh:</span> <strong style={{ color: '#224a49' }}>ACB - PGD NGUYEN DU</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Số tài khoản:</span> <strong style={{ color: '#065f46', fontFamily: 'monospace', fontSize: '13px' }}>5958 4569</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Chủ tài khoản:</span> <strong style={{ color: '#224a49' }}>CONG TY CP THUONG MAI DU LICH BON TOI UU</strong></div>
+                        <div><span style={{ color: '#64748b' }}>Số tiền:</span> <strong style={{ color: '#065f46', fontSize: '13px' }}>{formatVnd(cartTotalPrice)}</strong></div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextState = !hasTransferred;
+                        setHasTransferred(nextState);
+                        const transferTag = `[ĐÃ CHUYỂN KHOẢN QR ${formatVnd(cartTotalPrice)}]`;
+                        if (nextState) {
+                          if (!orderForm.notes.includes(transferTag)) {
+                            setOrderForm(prev => ({
+                              ...prev,
+                              notes: prev.notes ? `${prev.notes} - ${transferTag}` : transferTag
+                            }));
+                          }
+                          toast?.show?.('Đã ghi nhận: Bạn chọn thanh toán chuyển khoản QR!', 'success');
+                        } else {
+                          setOrderForm(prev => ({
+                            ...prev,
+                            notes: prev.notes.replace(` - ${transferTag}`, '').replace(transferTag, '').trim()
+                          }));
+                        }
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: 'clamp(7px, 1.1vh, 10px) 12px',
+                        borderRadius: '8px',
+                        border: hasTransferred ? '2px solid #059669' : '1px solid #94a3b8',
+                        backgroundColor: hasTransferred ? '#ecfdf5' : '#ffffff',
+                        color: hasTransferred ? '#065f46' : '#1e293b',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        transition: 'all 0.2s ease',
+                        marginTop: '2px'
+                      }}
+                    >
+                      {hasTransferred ? <CheckCircle2 size={16} color="#059669" /> : <CreditCard size={16} />}
+                      {hasTransferred ? '✓ Tôi Đã Chuyển Khoản QR Thành Công' : '👉 Bấm vào đây nếu bạn muốn Chuyển Khoản QR ngay'}
+                    </button>
+                  </div>
+
+                  {/* Submit Button to go to Step 2 UPSELL */}
+                  <button
+                    type="submit"
+                    style={{
+                      width: '100%',
+                      padding: 'clamp(11px, 1.6vh, 14px) 20px',
+                      borderRadius: '8px',
+                      backgroundColor: '#004532',
+                      color: '#ffffff',
+                      fontSize: 'clamp(13.5px, 1.6vh, 15px)',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      boxShadow: '0 4px 14px rgba(0, 69, 50, 0.25)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      transition: 'all 0.2s ease'
+                    }}
+                  >
+                    <span>Tiếp tục • Hoàn tất đặt hàng</span>
+                    <ArrowRight size={18} />
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {/* ──────────────────────────────────────────────────────────
+                STEP 2: UPSELL & CROSS-SELL POPUP MODAL (DYNAMIC PRICING)
+            ────────────────────────────────────────────────────────── */}
+            {checkoutStep === 'UPSELL' && (
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: '#059669', backgroundColor: '#dcfce7', padding: '3px 10px', borderRadius: '999px', letterSpacing: '0.05em' }}>
+                    BƯỚC 2/2 • GỢI Ý MUA KÈM ƯU ĐÃI
+                  </span>
+                  <span style={{ fontSize: '11px', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                    ⚡ Miễn Phí Giao Chung Đơn
+                  </span>
+                </div>
+
+                <h2 className="font-headline" style={{ fontSize: 'clamp(20px, 2.6vh, 24px)', fontWeight: 800, color: '#111827', margin: '0 0 4px 0' }}>
+                  Mua Kèm Ưu Đãi Đặc Quyền
+                </h2>
+                <p style={{ fontSize: 'clamp(12.5px, 1.5vh, 13.5px)', color: '#64748b', margin: '0 0 clamp(14px, 2vh, 18px) 0', lineHeight: 1.45 }}>
+                  Chọn thêm các sản phẩm yêu thích cùng bộ sưu tập dưới đây để nhận ưu đãi freeship và quà đóng gói cao cấp.
+                </p>
+
+                {/* Upsell Products Cards Grid */}
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: '12px',
+                  marginBottom: '16px',
+                  maxHeight: '340px',
+                  overflowY: 'auto',
+                  paddingRight: '4px'
+                }}>
+                  {recommendedUpsellProducts.map((recProd) => {
+                    const key = String(recProd.id || recProd.slug);
+                    const isSelectedQty = upsellSelectedMap[key] || 0;
+
+                    return (
+                      <div
+                        key={key}
+                        style={{
+                          backgroundColor: isSelectedQty > 0 ? '#f0fdf4' : '#ffffff',
+                          borderRadius: '12px',
+                          border: isSelectedQty > 0 ? '2px solid #059669' : '1px solid #e2e8f0',
+                          padding: '12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          transition: 'all 0.2s ease',
+                          boxShadow: isSelectedQty > 0 ? '0 4px 12px rgba(5, 150, 105, 0.15)' : '0 2px 6px rgba(0,0,0,0.02)'
+                        }}
+                      >
+                        <div>
+                          <div style={{
+                            width: '100%',
+                            height: '110px',
+                            borderRadius: '8px',
+                            overflow: 'hidden',
+                            backgroundColor: '#f1f5f9',
+                            marginBottom: '8px',
+                            position: 'relative'
+                          }}>
+                            <img
+                              src={getMerchandiseImage(recProd)}
+                              alt={recProd.title}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                            />
+                            <span style={{
+                              position: 'absolute',
+                              top: '6px',
+                              left: '6px',
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              backgroundColor: 'rgba(5, 150, 105, 0.9)',
+                              color: '#ffffff',
+                              padding: '2px 6px',
+                              borderRadius: '4px'
+                            }}>
+                              {recProd.category || 'Tĩnh Dưỡng'}
+                            </span>
+                            {isSelectedQty > 0 && (
+                              <span style={{
+                                position: 'absolute',
+                                top: '6px',
+                                right: '6px',
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                backgroundColor: '#059669',
+                                color: '#ffffff',
+                                padding: '2px 6px',
+                                borderRadius: '4px'
+                              }}>
+                                Đã chọn x{isSelectedQty}
+                              </span>
+                            )}
+                          </div>
+                          <h4 style={{
+                            fontSize: '13px',
+                            fontWeight: 700,
+                            color: '#111827',
+                            margin: '0 0 4px 0',
+                            lineHeight: 1.3,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden'
+                          }}>
+                            {recProd.title || (recProd as any).name}
+                          </h4>
+                          <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#059669', marginBottom: '8px' }}>
+                            {formatVnd(recProd.price)}
+                          </div>
+                        </div>
+
+                        {isSelectedQty === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleUpsellItem(recProd, 1)}
+                            style={{
+                              width: '100%',
+                              padding: '8px 10px',
+                              borderRadius: '6px',
+                              backgroundColor: '#ecfdf5',
+                              border: '1px solid #a7f3d0',
+                              color: '#065f46',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '4px',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <Plus size={14} />
+                            <span>+ Thêm mua kèm (+{formatVnd(recProd.price)})</span>
+                          </button>
+                        ) : (
+                          <div style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            backgroundColor: '#ffffff',
+                            border: '1px solid #059669',
+                            borderRadius: '6px',
+                            padding: '3px 6px'
+                          }}>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleUpsellItem(recProd, -1)}
+                              style={{
+                                border: 'none',
+                                background: '#f1f5f9',
+                                color: '#1e293b',
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '4px',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 800
+                              }}
+                            >
+                              <Minus size={13} />
+                            </button>
+                            <span style={{ fontSize: '13px', fontWeight: 800, color: '#059669' }}>
+                              {isSelectedQty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleUpsellItem(recProd, 1)}
+                              style={{
+                                border: 'none',
+                                background: '#059669',
+                                color: '#ffffff',
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '4px',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 800
+                              }}
+                            >
+                              <Plus size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* DYNAMIC REAL-TIME PRICE CALCULATION SUMMARY */}
+                <div style={{
+                  backgroundColor: '#f0fdf4',
+                  borderRadius: '12px',
+                  border: '1px solid #bbf7d0',
+                  padding: '14px 18px',
+                  marginBottom: '18px'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#475569', marginBottom: '4px' }}>
+                    <span>Đơn hàng ban đầu ({cartTotalItems} món):</span>
+                    <span style={{ fontWeight: 600 }}>{formatVnd(cartTotalPrice)}</span>
+                  </div>
+
+                  {activeUpsellItems.length > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#059669', marginBottom: '4px' }}>
+                      <span>Sản phẩm mua kèm thêm (+{activeUpsellItems.reduce((a, c) => a + c.quantity, 0)} món):</span>
+                      <strong style={{ color: '#059669' }}>+ {formatVnd(upsellTotalPrice)}</strong>
+                    </div>
+                  )}
+
+                  {activeUpsellItems.length > 0 && (
+                    <div style={{ fontSize: '11.5px', color: '#065f46', marginBottom: '6px', paddingLeft: '8px', borderLeft: '2px solid #34d399' }}>
+                      {activeUpsellItems.map(item => `${item.product.title} (x${item.quantity})`).join(', ')}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#475569', marginBottom: '6px' }}>
+                    <span>Phí vận chuyển:</span>
+                    <span style={{ color: '#059669', fontWeight: 700 }}>0 ₫ (Miễn phí toàn quốc)</span>
+                  </div>
+
+                  <div style={{ height: '1px', backgroundColor: '#bbf7d0', margin: '8px 0' }} />
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <span style={{ fontSize: '14px', fontWeight: 800, color: '#224a49', display: 'block' }}>
+                        TỔNG THANH TOÁN MỚI:
+                      </span>
+                      <span style={{ fontSize: '11px', color: '#64748b' }}>
+                        ({finalCombinedTotalItems} sản phẩm sau khi mua kèm)
+                      </span>
+                    </div>
+                    <span style={{ fontSize: 'clamp(18px, 2.4vh, 22px)', fontWeight: 800, color: '#004532' }}>
+                      {formatVnd(finalCombinedTotalPrice)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Primary & Secondary Action Buttons */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <button
+                    type="button"
+                    disabled={orderSubmitting}
+                    onClick={() => handleConfirmFinalOrder(true)}
+                    style={{
+                      width: '100%',
+                      padding: '13px 20px',
+                      borderRadius: '8px',
+                      backgroundColor: '#004532',
+                      color: '#ffffff',
+                      fontSize: '15px',
+                      fontWeight: 800,
+                      border: 'none',
+                      cursor: orderSubmitting ? 'not-allowed' : 'pointer',
+                      boxShadow: '0 4px 14px rgba(0, 69, 50, 0.25)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      transition: 'all 0.2s ease'
+                    }}
+                  >
+                    {orderSubmitting ? <RefreshCw size={18} className="spin" /> : <ShieldCheck size={18} />}
+                    <span>
+                      {orderSubmitting
+                        ? 'Đang lưu đơn hàng...'
+                        : `Xác Nhận Đặt Hàng (${formatVnd(finalCombinedTotalPrice)})`}
+                    </span>
+                  </button>
+
+                  {activeUpsellItems.length > 0 ? (
+                    <button
+                      type="button"
+                      disabled={orderSubmitting}
+                      onClick={() => handleConfirmFinalOrder(false)}
+                      style={{
+                        width: '100%',
+                        padding: '9px 16px',
+                        borderRadius: '8px',
+                        backgroundColor: '#f8fafc',
+                        border: '1px solid #cbd5e1',
+                        color: '#475569',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                        cursor: orderSubmitting ? 'not-allowed' : 'pointer',
+                        textAlign: 'center'
+                      }}
+                    >
+                      Bỏ qua mua kèm, chỉ đặt đơn ban đầu ({formatVnd(cartTotalPrice)})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutStep('FORM')}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#64748b',
+                        fontSize: '13px',
+                        cursor: 'pointer',
+                        textAlign: 'center',
+                        padding: '4px'
+                      }}
+                    >
+                      ← Quay lại chỉnh sửa thông tin giao hàng
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ──────────────────────────────────────────────────────────
+                STEP 3: ORDER CONFIRMED & SUCCESS SCREEN
+            ────────────────────────────────────────────────────────── */}
+            {checkoutStep === 'SUCCESS' && (
+              <div style={{ padding: 'clamp(6px, 1vh, 12px) 0' }}>
+                <div style={{ textAlign: 'center', marginBottom: 'clamp(14px, 2vh, 20px)' }}>
+                  <div style={{
+                    width: '56px',
+                    height: '56px',
+                    borderRadius: '50%',
+                    backgroundColor: '#ecfdf5',
+                    color: '#059669',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    margin: '0 auto 12px auto',
+                    boxShadow: '0 4px 14px rgba(5, 150, 105, 0.2)'
+                  }}>
+                    <CheckCircle2 size={32} />
+                  </div>
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: '#059669', textTransform: 'uppercase', letterSpacing: '0.08em', backgroundColor: '#dcfce7', padding: '3px 12px', borderRadius: '999px' }}>
+                    {lastOrderCode ? `Mã Đơn: ${lastOrderCode}` : 'Đặt Hàng Thành Công'}
+                  </span>
+                  <h3 className="font-headline" style={{ fontSize: 'clamp(20px, 2.5vh, 24px)', fontWeight: 800, color: '#111827', margin: '8px 0 6px 0' }}>
+                    Cảm Ơn Bạn Đã Tin Chọn Kollection 4U!
+                  </h3>
+                  <p style={{ fontSize: '13.5px', color: '#64748b', lineHeight: 1.5, margin: 0, maxWidth: '480px', marginLeft: 'auto', marginRight: 'auto' }}>
+                    Đội ngũ chuyên viên 4U sẽ liên hệ số điện thoại <strong>{lastPlacedOrder?.customerPhone || orderForm.phone || 'của bạn'}</strong> trong vòng 15-30 phút để xác nhận và đóng gói giao hàng tận nơi.
+                  </p>
+                </div>
+
+                {/* Ordered Items Receipt Box */}
+                <div style={{
+                  backgroundColor: '#f8fafc',
+                  borderRadius: '12px',
+                  border: '1px solid #e2e8f0',
+                  padding: '14px 16px',
+                  marginBottom: '16px'
+                }}>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}>
+                    Chi tiết đơn hàng ({lastPlacedOrder?.items?.length || 0} mục):
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '160px', overflowY: 'auto', marginBottom: '10px' }}>
+                    {lastPlacedOrder?.items?.map((item: any, idx: number) => (
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
+                          <span style={{ fontWeight: 700, color: '#059669' }}>{item.quantity}x</span>
+                          <span style={{ color: '#1e293b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.product?.title || (item.product as any)?.name || 'Sản phẩm 4U'}
+                          </span>
+                        </div>
+                        <span style={{ fontWeight: 600, color: '#334155', marginLeft: '12px', whiteSpace: 'nowrap' }}>
+                          {formatVnd((item.product?.price || 0) * item.quantity)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div style={{ height: '1px', backgroundColor: '#e2e8f0', margin: '8px 0' }} />
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '14px' }}>
+                    <span style={{ fontWeight: 700, color: '#0f172a' }}>Tổng số tiền thanh toán:</span>
+                    <strong style={{ fontSize: '17px', color: '#004532' }}>
+                      {formatVnd(lastPlacedOrder?.totalAmount || finalCombinedTotalPrice)}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Optional QR Payment Transfer Details */}
+                <div style={{
+                  backgroundColor: '#f4f7f5',
+                  border: '1px solid #cce3d4',
+                  borderRadius: '12px',
+                  padding: '12px 16px',
+                  marginBottom: '18px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '14px'
+                }}>
+                  <div style={{
+                    width: '80px',
+                    height: '80px',
+                    backgroundColor: '#ffffff',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    padding: '3px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0
+                  }}>
+                    <img
+                      src={`https://api.vietqr.io/image/970416-59584569-compact.png?amount=${lastPlacedOrder?.totalAmount || finalCombinedTotalPrice}&addInfo=${encodeURIComponent('4U ' + (lastOrderCode || 'KOLLECTION'))}&accountName=CONG%20TY%20CP%20THUONG%20MAI%20DU%20LICH%20BON%20TOI%20UU`}
+                      alt="Mã QR Chuyển Khoản ACB"
+                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    />
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#334155', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <div><span style={{ color: '#64748b' }}>Ngân hàng:</span> <strong style={{ color: '#224a49' }}>ACB (PGD NGUYEN DU)</strong></div>
+                    <div><span style={{ color: '#64748b' }}>Số TK:</span> <strong style={{ fontFamily: 'monospace', color: '#065f46' }}>5958 4569</strong></div>
+                    <div><span style={{ color: '#64748b' }}>Chủ TK:</span> <strong>CONG TY CP THUONG MAI DU LICH BON TOI UU</strong></div>
+                    <div><span style={{ color: '#64748b' }}>Nội dung:</span> <code style={{ backgroundColor: '#ffffff', padding: '1px 5px', borderRadius: '3px' }}>4U {lastOrderCode || 'KOLLECTION'}</code></div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'center' }}>
+                  <button
+                    onClick={() => {
+                      setCheckoutModalOpen(false);
+                      setCheckoutStep('FORM');
+                      setUpsellSelectedMap({});
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '12px 28px',
+                      borderRadius: '8px',
+                      backgroundColor: '#004532',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: '14px',
+                      boxShadow: '0 4px 12px rgba(0,69,50,0.2)'
+                    }}
+                  >
+                    Hoàn tất & Tiếp tục mua sắm
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
